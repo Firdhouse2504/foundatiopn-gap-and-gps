@@ -13,6 +13,7 @@ import { LearnView } from './views/LearnView';
 import { PracticeView } from './views/PracticeView';
 import { JourneyView } from './views/JourneyView';
 import { ProfileView } from './views/ProfileView';
+import { MathPuzzlesView } from './views/MathPuzzlesView';
 import { ParentDashboardView } from './views/ParentDashboardView';
 import { TeacherDashboardView } from './views/TeacherDashboardView';
 import { AdaptiveRemediationModal } from './views/AdaptiveRemediationModal';
@@ -223,6 +224,14 @@ export default function App() {
                     onTriggerAdaptiveRemediation={(q) => setRemediationQuestion(q)}
                     onTriggerReassessment={() => setShowReassessment(true)}
                     onBackToLearn={() => setCurrentTab('LEARN')}
+                  />
+                )}
+
+                {currentTab === 'PUZZLES' && (
+                  <MathPuzzlesView
+                    student={student}
+                    onStudentUpdated={handleUpdateStudent}
+                    onNavigateTab={(tab) => setCurrentTab(tab)}
                   />
                 )}
 

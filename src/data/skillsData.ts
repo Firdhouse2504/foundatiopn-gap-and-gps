@@ -415,7 +415,9 @@ export const INITIAL_DIAGNOSTIC_QUESTIONS = MATH_DIAGNOSTIC_QUESTIONS;
 
 // Comprehensive Rich Lesson Content with Animated Video Stories & Catchy Music Songs
 export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
-  // MATH: Place Value
+  // ==========================================
+  // MATH LESSONS
+  // ==========================================
   'place-val': {
     skillId: 'place-val',
     subjectType: 'MATH',
@@ -442,6 +444,17 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '1', label: 'Loose Blocks', category: 'Ones', icon: 'apps', color: 'bg-amber-500' },
             { id: '2', label: 'Snap Machine', category: 'Converter', icon: 'build', color: 'bg-blue-600' },
           ],
+          workingExample: {
+            type: 'counter',
+            title: 'Place Value Block Snapper',
+            instruction: 'Tap a number to see how many Tens towers and Ones units it needs!',
+            interactiveItems: [
+              { id: 'pv1', label: 'Number 42', subLabel: '4 Tens + 2 Ones', resultText: '42 = 4 blue towers of 10 (40) + 2 yellow single units (2)!', badgeColor: 'bg-blue-600', icon: 'view_column' },
+              { id: 'pv2', label: 'Number 35', subLabel: '3 Tens + 5 Ones', resultText: '35 = 3 blue towers of 10 (30) + 5 yellow single units (5)!', badgeColor: 'bg-indigo-600', icon: 'view_column' },
+              { id: 'pv3', label: 'Number 60', subLabel: '6 Tens + 0 Ones', resultText: '60 = Exactly 6 blue towers of 10 with zero loose ones!', badgeColor: 'bg-emerald-600', icon: 'view_column' },
+              { id: 'pv4', label: 'Number 18', subLabel: '1 Ten + 8 Ones', resultText: '18 = 1 blue tower of 10 + 8 yellow single units!', badgeColor: 'bg-amber-500', icon: 'view_column' },
+            ],
+          },
         },
         {
           sceneNumber: 2,
@@ -518,7 +531,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Basic Level 1 - Nouns & Pronouns
+  // ==========================================
+  // ENGLISH EXERCISE 1: Nouns & Pronouns
+  // ==========================================
   'nouns-pronouns': {
     skillId: 'nouns-pronouns',
     subjectType: 'ENGLISH',
@@ -532,7 +547,7 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
       storyType: 'Animated Grammar Story',
       transcript:
         'In the magical Grammar Kingdom, King Leo gives special badges to everything! Every Person (teacher, doctor), Place (park, school), Animal (lion, puppy), and Thing (pencil, book) is called a NOUN! When we talk about them again, we can use magic Pronoun capes like He, She, It, and They!',
-      keyTakeaway: 'A Noun names a Person, Place, Animal, or Thing. Pronouns (He/She/It/They) take the place of nouns.',
+      keyTakeaway: 'A Noun names a Person, Place, Animal, or Thing. Pronouns (He/She/It/They) replace nouns to avoid repetition.',
       storyScenes: [
         {
           sceneNumber: 1,
@@ -547,6 +562,17 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '3', label: 'Playful Puppy', category: 'Animal', icon: 'pets', color: 'bg-amber-500' },
             { id: '4', label: 'Magic Book', category: 'Thing', icon: 'menu_book', color: 'bg-emerald-600' },
           ],
+          workingExample: {
+            type: 'transformer',
+            title: 'The 4 Noun Gates Sorter',
+            instruction: 'Tap any example word to see which Castle Gate it belongs to!',
+            interactiveItems: [
+              { id: 'n1', label: 'Doctor / Teacher', subLabel: 'Noun Type: Person', resultText: 'A Person noun names someone who helps or teaches (Doctor, Priya, Teacher)!', badgeColor: 'bg-indigo-600', icon: 'person' },
+              { id: 'n2', label: 'Park / Taj Mahal', subLabel: 'Noun Type: Place', resultText: 'A Place noun names a location where we visit, play, or learn (School, Park, City)!', badgeColor: 'bg-blue-500', icon: 'location_on' },
+              { id: 'n3', label: 'Puppy / Tiger', subLabel: 'Noun Type: Animal', resultText: 'An Animal noun names living creatures in the forest or at home (Puppy, Lion, Dolphin)!', badgeColor: 'bg-amber-500', icon: 'pets' },
+              { id: 'n4', label: 'Pencil / Laptop', subLabel: 'Noun Type: Thing', resultText: 'A Thing noun names objects we hold, use, or read (Pencil, Book, Bicycle)!', badgeColor: 'bg-emerald-600', icon: 'menu_book' },
+            ],
+          },
           interactiveQuestion: {
             prompt: 'Which of these is a Place noun?',
             options: ['School', 'Puppy', 'Teacher'],
@@ -567,6 +593,23 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '7', label: 'It (Object)', category: 'Pronoun', icon: 'category', color: 'bg-amber-500' },
             { id: '8', label: 'They (Group)', category: 'Pronoun', icon: 'groups', color: 'bg-purple-600' },
           ],
+          workingExample: {
+            type: 'transformer',
+            title: 'Magic Pronoun Cape Transformer',
+            instruction: 'Tap a noun to see its magic Pronoun cape take over!',
+            interactiveItems: [
+              { id: 'p1', label: 'Rohan (Boy)', subLabel: 'Nouns ➔ Pronoun', resultText: 'Transform! "Rohan is fast" ➔ "HE is fast!"', badgeColor: 'bg-sky-500', icon: 'face' },
+              { id: 'p2', label: 'Priya (Girl)', subLabel: 'Nouns ➔ Pronoun', resultText: 'Transform! "Priya reads stories" ➔ "SHE reads stories!"', badgeColor: 'bg-pink-500', icon: 'face_3' },
+              { id: 'p3', label: 'Golden Clock (Thing)', subLabel: 'Nouns ➔ Pronoun', resultText: 'Transform! "The clock is ticking" ➔ "IT is ticking!"', badgeColor: 'bg-amber-500', icon: 'category' },
+              { id: 'p4', label: 'Children (Group)', subLabel: 'Nouns ➔ Pronoun', resultText: 'Transform! "The children are dancing" ➔ "THEY are dancing!"', badgeColor: 'bg-purple-600', icon: 'groups' },
+            ],
+          },
+          interactiveQuestion: {
+            prompt: 'Which pronoun replaces "Aanya" in a sentence?',
+            options: ['She', 'He', 'It'],
+            correct: 'She',
+            feedback: 'Aanya is a girl, so we use the pronoun "She"!',
+          },
         },
       ],
     },
@@ -623,7 +666,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Basic Level 1 - Articles & Plural Nouns
+  // ==========================================
+  // ENGLISH EXERCISE 2: Articles & Plural Nouns
+  // ==========================================
   'articles-plurals': {
     skillId: 'articles-plurals',
     subjectType: 'ENGLISH',
@@ -641,7 +686,7 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
       storyScenes: [
         {
           sceneNumber: 1,
-          title: 'Scene 1: The Vowel Sound Garden (A vs An)',
+          title: 'Scene 1: The Vowel Sound Garden (A vs An vs The)',
           narrative: 'Arthur meets an Apple and an Elephant! Since their names begin with vowel sounds, we use AN!',
           characterName: 'Arthur Wizard',
           characterDialogue: 'Vowel sounds love AN! An apple, an owl, an umbrella!',
@@ -651,18 +696,46 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '2', label: 'An Elephant', category: 'Vowel Sound (e)', icon: 'pets', color: 'bg-indigo-500' },
             { id: '3', label: 'A Tiger', category: 'Consonant Sound (t)', icon: 'cruelty_free', color: 'bg-amber-500' },
           ],
+          workingExample: {
+            type: 'vowel_magnet',
+            title: 'The Article Vowel Magnet',
+            instruction: 'Tap words to see whether A, An, or The attaches to them!',
+            interactiveItems: [
+              { id: 'art1', label: 'Apple (starts with A)', subLabel: 'Vowel Sound', resultText: 'AN Apple! Starts with vowel sound /æ/, so we use AN!', badgeColor: 'bg-red-500', icon: 'nutrition' },
+              { id: 'art2', label: 'Elephant (starts with E)', subLabel: 'Vowel Sound', resultText: 'AN Elephant! Starts with vowel sound /e/, so we use AN!', badgeColor: 'bg-indigo-500', icon: 'pets' },
+              { id: 'art3', label: 'Book (starts with B)', subLabel: 'Consonant Sound', resultText: 'A Book! Starts with consonant sound /b/, so we use A!', badgeColor: 'bg-emerald-600', icon: 'menu_book' },
+              { id: 'art4', label: 'Sun (Unique in sky)', subLabel: 'Definite Noun', resultText: 'THE Sun! Only one in our solar system, so we use THE!', badgeColor: 'bg-amber-400', icon: 'wb_sunny' },
+            ],
+          },
+          interactiveQuestion: {
+            prompt: 'Which article goes with "umbrella"?',
+            options: ['An', 'A', 'The'],
+            correct: 'An',
+            feedback: 'Umbrella starts with the vowel sound "u", so we say "An umbrella"!',
+          },
         },
         {
           sceneNumber: 2,
           title: 'Scene 2: The Plural Wand (-s & -es)',
           narrative: 'Arthur waves the Plural Wand! Adding -s or -es multiplies nouns from One into Many.',
           characterName: 'Arthur Wizard',
-          characterDialogue: 'One box becomes three boxes! One puppy becomes two puppies!',
+          characterDialogue: 'One box becomes three boxes! One star becomes five stars!',
           visualTheme: 'nature',
           animatedItems: [
             { id: '4', label: 'One Box ➔ Boxes', category: 'Plural (-es)', icon: 'inventory_2', color: 'bg-emerald-600' },
             { id: '5', label: 'One Star ➔ Stars', category: 'Plural (-s)', icon: 'star', color: 'bg-yellow-500' },
           ],
+          workingExample: {
+            type: 'transformer',
+            title: 'Plural Wand (-s & -es Multiplier)',
+            instruction: 'Tap single items to wave the wand and see their plural form!',
+            interactiveItems: [
+              { id: 'pl1', label: '1 Star ➔ Stars', subLabel: 'Add -s', resultText: '1 Star ➔ 5 Stars! Add "-s" for standard plural nouns.', badgeColor: 'bg-amber-400', icon: 'star' },
+              { id: 'pl2', label: '1 Box ➔ Boxes', subLabel: 'Add -es (ends in -x)', resultText: '1 Box ➔ 3 Boxes! Words ending in -x, -s, -sh, -ch take "-es"!', badgeColor: 'bg-emerald-600', icon: 'inventory_2' },
+              { id: 'pl3', label: '1 Bus ➔ Buses', subLabel: 'Add -es (ends in -s)', resultText: '1 Bus ➔ 2 Buses! Ends in -s, so we attach "-es"!', badgeColor: 'bg-blue-600', icon: 'directions_bus' },
+              { id: 'pl4', label: '1 Cat ➔ Cats', subLabel: 'Add -s', resultText: '1 Cat ➔ 4 Cats! Add "-s" to show many friendly felines!', badgeColor: 'bg-pink-500', icon: 'pets' },
+            ],
+          },
         },
       ],
     },
@@ -719,7 +792,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Basic Level 1 - Adjectives (Describing Words)
+  // ==========================================
+  // ENGLISH EXERCISE 3: Describing Words (Adjectives)
+  // ==========================================
   'adjectives': {
     skillId: 'adjectives',
     subjectType: 'ENGLISH',
@@ -746,6 +821,17 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '1', label: 'Plain House', category: 'Noun', icon: 'home', color: 'bg-slate-500' },
             { id: '2', label: 'Plain Balloon', category: 'Noun', icon: 'circle', color: 'bg-slate-400' },
           ],
+          workingExample: {
+            type: 'brush',
+            title: 'The Magic Adjective Paintbrush',
+            instruction: 'Tap an adjective to paint the plain sketch with vivid details!',
+            interactiveItems: [
+              { id: 'adj1', label: 'Bright Yellow (Color)', subLabel: 'Color Adjective', resultText: 'Splash! "A Bright Yellow House" shines like the summer morning!', badgeColor: 'bg-amber-400', icon: 'palette' },
+              { id: 'adj2', label: 'Giant Red (Size & Color)', subLabel: 'Size + Color', resultText: 'Pop! "A Giant Red Balloon" floats above the garden!', badgeColor: 'bg-red-500', icon: 'circle' },
+              { id: 'adj3', label: 'Fluffy Brown (Texture)', subLabel: 'Texture Adjective', resultText: 'Sparkle! "A Fluffy Brown Puppy" wags its tail happily!', badgeColor: 'bg-amber-700', icon: 'pets' },
+              { id: 'adj4', label: 'Sweet & Shiny (Taste)', subLabel: 'Quality Adjective', resultText: 'Yum! "A Sweet, Shiny Apple" is ready to eat!', badgeColor: 'bg-pink-500', icon: 'restaurant' },
+            ],
+          },
         },
         {
           sceneNumber: 2,
@@ -759,6 +845,12 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '4', label: 'Huge / Tiny (Size)', category: 'Adjective', icon: 'straighten', color: 'bg-indigo-500' },
             { id: '5', label: 'Happy (Feeling)', category: 'Adjective', icon: 'mood', color: 'bg-emerald-500' },
           ],
+          interactiveQuestion: {
+            prompt: 'In the phrase "three fluffy cats", which word is an adjective for texture?',
+            options: ['Fluffy', 'Cats', 'Three'],
+            correct: 'Fluffy',
+            feedback: '"Fluffy" describes how the cats feel to touch!',
+          },
         },
       ],
     },
@@ -804,7 +896,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Intermediate Level 2 - Action Verbs & Tenses
+  // ==========================================
+  // ENGLISH EXERCISE 4: Action Verbs & Tenses
+  // ==========================================
   'verbs-tenses': {
     skillId: 'verbs-tenses',
     subjectType: 'ENGLISH',
@@ -831,6 +925,17 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '1', label: 'Today: Jump', category: 'Present Tense', icon: 'directions_run', color: 'bg-indigo-600' },
             { id: '2', label: 'Yesterday: Jumped', category: 'Past Tense (-ed)', icon: 'history', color: 'bg-emerald-500' },
           ],
+          workingExample: {
+            type: 'time_machine',
+            title: 'Interactive Verb Time Machine',
+            instruction: 'Switch between TODAY and YESTERDAY to see action verbs travel through time!',
+            interactiveItems: [
+              { id: 'v1', label: 'play ➔ played', subLabel: 'football', resultText: 'Present: "I play" ➔ Past: "Yesterday I PLAYED with -ed!"', badgeColor: 'bg-blue-600', icon: 'sports_soccer' },
+              { id: 'v2', label: 'walk ➔ walked', subLabel: 'to school', resultText: 'Present: "I walk" ➔ Past: "Yesterday I WALKED with -ed!"', badgeColor: 'bg-emerald-600', icon: 'hiking' },
+              { id: 'v3', label: 'cook ➔ cooked', subLabel: 'tasty food', resultText: 'Present: "Chef cooks" ➔ Past: "Yesterday Chef COOKED with -ed!"', badgeColor: 'bg-amber-500', icon: 'restaurant' },
+              { id: 'v4', label: 'jump ➔ jumped', subLabel: 'over fence', resultText: 'Present: "Puppy jumps" ➔ Past: "Yesterday Puppy JUMPED with -ed!"', badgeColor: 'bg-purple-600', icon: 'directions_run' },
+            ],
+          },
         },
         {
           sceneNumber: 2,
@@ -898,7 +1003,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Intermediate Level 2 - Prepositions
+  // ==========================================
+  // ENGLISH EXERCISE 5: Prepositions
+  // ==========================================
   'prepositions': {
     skillId: 'prepositions',
     subjectType: 'ENGLISH',
@@ -912,7 +1019,7 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
       storyType: 'Animated Detective Mystery',
       transcript:
         'Where did the golden key hide? Detective Preposition uses clue words to find it: "Look ON the table! Look UNDER the rug! Look BEHIND the door! Look BETWEEN the two books!" Prepositions tell us exactly WHERE or WHEN something is!',
-      keyTakeaway: 'Prepositions (in, on, under, behind, between) connect a noun to its location or time.',
+      keyTakeaway: 'Prepositions (in, on, under, behind, between) connect a noun to its exact location or time.',
       storyScenes: [
         {
           sceneNumber: 1,
@@ -926,6 +1033,23 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '2', label: 'Under the Chair', category: 'Position', icon: 'chair', color: 'bg-amber-600' },
             { id: '3', label: 'Behind the Curtain', category: 'Position', icon: 'curtains', color: 'bg-purple-600' },
           ],
+          workingExample: {
+            type: 'placement',
+            title: 'Detective Owl Spatial Positioning Sandbox',
+            instruction: 'Tap a preposition button to move the golden key into that exact physical spot!',
+            interactiveItems: [
+              { id: 'prep1', label: 'ON the Table', subLabel: 'Surface position', resultText: 'The golden key is sitting directly ON top of the table!', badgeColor: 'bg-indigo-600', icon: 'table_restaurant' },
+              { id: 'prep2', label: 'UNDER the Rug', subLabel: 'Beneath position', resultText: 'Look beneath! The golden key is hidden UNDER the rug!', badgeColor: 'bg-amber-600', icon: 'chair' },
+              { id: 'prep3', label: 'IN the Box', subLabel: 'Inside position', resultText: 'Open the lid! The key is safely stored IN the wooden chest!', badgeColor: 'bg-emerald-600', icon: 'inventory_2' },
+              { id: 'prep4', label: 'BETWEEN the Books', subLabel: 'Middle position', resultText: 'Look in the middle! The key is sandwiched BETWEEN the two thick books!', badgeColor: 'bg-purple-600', icon: 'menu_book' },
+            ],
+          },
+          interactiveQuestion: {
+            prompt: 'Where is the apple if it is inside the basket?',
+            options: ['IN the basket', 'ON the basket', 'UNDER the basket'],
+            correct: 'IN the basket',
+            feedback: 'When something is surrounded inside a container, we use "IN"!',
+          },
         },
       ],
     },
@@ -971,7 +1095,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Intermediate Level 2 - Sentence Construction
+  // ==========================================
+  // ENGLISH EXERCISE 6: Sentence Construction
+  // ==========================================
   'sentence-building': {
     skillId: 'sentence-building',
     subjectType: 'ENGLISH',
@@ -999,6 +1125,23 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '2', label: '2. Subject + Verb (birds fly)', category: 'Heart', icon: 'favorite', color: 'bg-emerald-500' },
             { id: '3', label: '3. Full Stop (.)', category: 'End', icon: 'stop_circle', color: 'bg-red-500' },
           ],
+          workingExample: {
+            type: 'sentence',
+            title: 'Sentence Castle 3-Brick Builder',
+            instruction: 'Tap each sentence piece to see the golden sentence engine start up and drive!',
+            interactiveItems: [
+              { id: 'sb1', label: '1. Capital Letter ("The")', subLabel: 'Engine Starter', resultText: 'Step 1: Every sentence MUST start with a strong capital letter (e.g., "The", "She")!', badgeColor: 'bg-indigo-600', icon: 'title' },
+              { id: 'sb2', label: '2. Subject ("birds")', subLabel: 'Who/What', resultText: 'Step 2: Add the naming subject ("The little birds")!', badgeColor: 'bg-blue-500', icon: 'person' },
+              { id: 'sb3', label: '3. Action Verb ("fly")', subLabel: 'Engine Heart', resultText: 'Step 3: Add the action verb! Without a verb ("fly"), the sentence cannot move!', badgeColor: 'bg-emerald-600', icon: 'directions_run' },
+              { id: 'sb4', label: '4. Full Stop (".")', subLabel: 'Safety Brakes', resultText: 'Complete! "The little birds fly high." ➔ Finished with a full stop anchor!', badgeColor: 'bg-red-500', icon: 'stop_circle' },
+            ],
+          },
+          interactiveQuestion: {
+            prompt: 'Which of these is a complete, correct sentence?',
+            options: ['The dog barks loudly.', 'the dog barks', 'Dog loudly'],
+            correct: 'The dog barks loudly.',
+            feedback: 'Starts with a Capital "T", has subject + verb, and ends with a full stop!',
+          },
         },
       ],
     },
@@ -1043,7 +1186,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Advance Level 3 - Conjunctions & Connectors
+  // ==========================================
+  // ENGLISH EXERCISE 7: Conjunctions & Connectors
+  // ==========================================
   'conjunctions': {
     skillId: 'conjunctions',
     subjectType: 'ENGLISH',
@@ -1072,6 +1217,23 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '3', label: 'BECAUSE (Reason)', category: 'Connector', icon: 'psychology', color: 'bg-emerald-600' },
             { id: '4', label: 'SO (Result)', category: 'Connector', icon: 'trending_flat', color: 'bg-purple-600' },
           ],
+          workingExample: {
+            type: 'connector',
+            title: 'Captain Conjunction Rainbow Bridge Sandbox',
+            instruction: 'Tap any connector to watch it bridge two separate thoughts together!',
+            interactiveItems: [
+              { id: 'c1', label: 'BECAUSE (Reason)', subLabel: 'Why did it happen?', resultText: '"I wore my raincoat [BECAUSE] it was raining outside!" (Gives the reason)', badgeColor: 'bg-emerald-600', icon: 'psychology' },
+              { id: 'c2', label: 'AND (Addition)', subLabel: 'Adds extra items', resultText: '"I like crunchy apples [AND] I like sweet mangoes!" (Adds extra items)', badgeColor: 'bg-blue-600', icon: 'add' },
+              { id: 'c3', label: 'BUT (Contrast)', subLabel: 'Opposite or surprise', resultText: '"He ran very fast, [BUT] he missed the school bus!" (Shows contrast)', badgeColor: 'bg-amber-500', icon: 'swap_horiz' },
+              { id: 'c4', label: 'SO (Result)', subLabel: 'What happened next?', resultText: '"She studied hard, [SO] she scored full marks on the quiz!" (Shows result)', badgeColor: 'bg-purple-600', icon: 'trending_flat' },
+            ],
+          },
+          interactiveQuestion: {
+            prompt: 'Which conjunction gives a reason?',
+            options: ['Because', 'And', 'But'],
+            correct: 'Because',
+            feedback: '"Because" answers the question "Why?"!',
+          },
         },
       ],
     },
@@ -1118,7 +1280,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Advance Level 3 - Adverbs & Degrees of Comparison
+  // ==========================================
+  // ENGLISH EXERCISE 8: Adverbs & Degrees of Comparison
+  // ==========================================
   'adverbs-comparison': {
     skillId: 'adverbs-comparison',
     subjectType: 'ENGLISH',
@@ -1136,7 +1300,7 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
       storyScenes: [
         {
           sceneNumber: 1,
-          title: 'Scene 1: The Cheetah’s Speed',
+          title: 'Scene 1: The Cheetah’s Speed (-ly Adverbs)',
           narrative: 'The Cheetah sprints down the track gracefully and quickly!',
           characterName: 'Coach Cheetah',
           characterDialogue: 'How do I run? I run QUICKLY and HAPPILY! Adverbs add flavor to action verbs!',
@@ -1145,10 +1309,21 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '1', label: 'Quickly (-ly)', category: 'Adverb', icon: 'speed', color: 'bg-amber-500' },
             { id: '2', label: 'Softly (-ly)', category: 'Adverb', icon: 'volume_down', color: 'bg-indigo-500' },
           ],
+          workingExample: {
+            type: 'comparison',
+            title: 'Animal Olympics Comparison Podium',
+            instruction: 'Tap each degree of speed to see the competitors on the victory podium!',
+            interactiveItems: [
+              { id: 'deg1', label: 'Fast (Positive)', subLabel: '1 Competitor: Rabbit', resultText: 'Degree 1 (Positive): "The rabbit is FAST!" (Basic adjective)', badgeColor: 'bg-blue-500', icon: 'looks_one' },
+              { id: 'deg2', label: 'Faster (Comparative -er)', subLabel: '2 Competitors: Horse vs Rabbit', resultText: 'Degree 2 (Comparative): "The horse is FASTER than the rabbit!" (Comparing 2)', badgeColor: 'bg-teal-500', icon: 'looks_two' },
+              { id: 'deg3', label: 'Fastest (Superlative -est)', subLabel: '3+ Competitors: Cheetah', resultText: 'Degree 3 (Superlative): "The cheetah is the FASTEST animal of all!" (Comparing 3+)', badgeColor: 'bg-amber-400', icon: 'workspace_premium' },
+              { id: 'deg4', label: 'Quickly (-ly Adverb)', subLabel: 'Manner of action', resultText: 'Adverb: "The cheetah runs QUICKLY across the field!" (Tells HOW he runs)', badgeColor: 'bg-purple-600', icon: 'speed' },
+            ],
+          },
         },
         {
           sceneNumber: 2,
-          title: 'Scene 2: The Podium (Fast, Faster, Fastest)',
+          title: 'Scene 2: The Victory Podium (Fast, Faster, Fastest)',
           narrative: 'Rabbit is fast, Horse is faster, and Cheetah is the fastest of all!',
           characterName: 'Coach Cheetah',
           characterDialogue: '1 is Fast, 2 is Faster (-er), 3 or more is the Fastest (-est)!',
@@ -1158,6 +1333,12 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '4', label: 'Faster (Comparative)', category: 'Degree 2', icon: 'looks_two', color: 'bg-teal-500' },
             { id: '5', label: 'Fastest (Superlative)', category: 'Degree 3', icon: 'workspace_premium', color: 'bg-amber-400' },
           ],
+          interactiveQuestion: {
+            prompt: 'Complete: "An airplane is _______ than a bicycle."',
+            options: ['faster', 'fastest', 'fast'],
+            correct: 'faster',
+            feedback: 'When comparing 2 things (airplane vs bicycle), we use comparative "-er" (faster)!',
+          },
         },
       ],
     },
@@ -1203,7 +1384,9 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
     },
   },
 
-  // ENGLISH: Advance Level 3 - Advanced Punctuation & Speech
+  // ==========================================
+  // ENGLISH EXERCISE 9: Advanced Punctuation & Speech
+  // ==========================================
   'punctuation-dialogue': {
     skillId: 'punctuation-dialogue',
     subjectType: 'ENGLISH',
@@ -1231,6 +1414,23 @@ export const LESSON_CONTENT_MAP: Record<string, LearningLesson> = {
             { id: '2', label: 'Quotation Marks (" ")', category: 'Dialogue', icon: 'format_quote', color: 'bg-indigo-600' },
             { id: '3', label: 'Apostrophe (\'s)', category: 'Possession', icon: 'key', color: 'bg-emerald-600' },
           ],
+          workingExample: {
+            type: 'traffic_lights',
+            title: 'Professor Punctuation Signpost Demonstrator',
+            instruction: 'Tap each punctuation symbol to see how it directs speech and reading traffic!',
+            interactiveItems: [
+              { id: 'punc1', label: 'Quotation Marks (" ")', subLabel: 'Direct Speech', resultText: 'Quotation Marks: "I love reading books!" said Priya. (Hugs exact spoken words)', badgeColor: 'bg-indigo-600', icon: 'format_quote' },
+              { id: 'punc2', label: 'Comma (,)', subLabel: 'Take a Breath', resultText: 'Comma Pause: "I bought mangoes, apples, and bananas." (Separates items in a list)', badgeColor: 'bg-amber-500', icon: 'pause_circle' },
+              { id: 'punc3', label: 'Question Mark (?)', subLabel: 'Ask for Answer', resultText: 'Question Mark: "Where is the treasure map?" (Signals curiosity and inquiry)', badgeColor: 'bg-blue-500', icon: 'help' },
+              { id: 'punc4', label: 'Apostrophe (\'s)', subLabel: 'Ownership', resultText: 'Possession: "Rohan\'s bicycle is blue." (\'s shows the bicycle belongs to Rohan)', badgeColor: 'bg-emerald-600', icon: 'key' },
+            ],
+          },
+          interactiveQuestion: {
+            prompt: 'Which punctuation mark frames the exact words someone said?',
+            options: ['Quotation Marks (" ")', 'Full Stop (.)', 'Comma (,)'],
+            correct: 'Quotation Marks (" ")',
+            feedback: 'Quotation marks hug spoken dialogue, like "Hello!"',
+          },
         },
       ],
     },

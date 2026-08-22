@@ -27,6 +27,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     { id: 'HOME', label: 'Home', emoji: '🏠', icon: 'home' },
     { id: 'LEARN', label: 'Learn', emoji: '📖', icon: 'school' },
     { id: 'PRACTICE', label: 'Practice', emoji: '✏️', icon: 'psychology' },
+    { id: 'PUZZLES', label: 'Puzzles', emoji: '🧩', icon: 'extension' },
     { id: 'JOURNEY', label: 'Journey', emoji: '🗺️', icon: 'map' },
     { id: 'PROFILE', label: 'Profile', emoji: '👤', icon: 'person' },
   ];

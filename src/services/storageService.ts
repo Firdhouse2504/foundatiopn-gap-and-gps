@@ -384,6 +384,13 @@ class StorageService {
     return updated;
   }
 
+  public setActiveSkill(student: Student, skillId: string): Student {
+    const updated = JSON.parse(JSON.stringify(student)) as Student;
+    updated.activeSkillId = skillId;
+    this.saveStudent(updated);
+    return updated;
+  }
+
   public addCreditPoints(student: Student, points: number): Student {
     const updated = JSON.parse(JSON.stringify(student)) as Student;
     updated.creditPoints = (typeof updated.creditPoints === 'number' ? updated.creditPoints : 120) + points;

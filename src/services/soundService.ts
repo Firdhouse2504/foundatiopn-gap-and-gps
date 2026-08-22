@@ -1,6 +1,168 @@
+export type VoiceProfileId =
+  | 'wizard'
+  | 'robot'
+  | 'cheetah'
+  | 'detective'
+  | 'hero'
+  | 'professor'
+  | 'painter'
+  | 'explorer';
+
+export interface VoiceProfile {
+  id: VoiceProfileId;
+  name: string;
+  avatar: string;
+  description: string;
+  pitch: number;
+  rate: number;
+  genderPref?: 'male' | 'female';
+  toneTag: string;
+  color: string;
+}
+
+export const VOICE_PROFILES: Record<VoiceProfileId, VoiceProfile> = {
+  wizard: {
+    id: 'wizard',
+    name: 'Wizard Arthur',
+    avatar: '🧙‍♂️',
+    description: 'Deep, wise & mystical narrative tone',
+    pitch: 0.76,
+    rate: 0.86,
+    genderPref: 'male',
+    toneTag: 'Wise & Resonant',
+    color: 'from-purple-600 to-indigo-700',
+  },
+  robot: {
+    id: 'robot',
+    name: 'Robo-GPS Guide',
+    avatar: '🤖',
+    description: 'Cyber synthesizer & crisp cadence',
+    pitch: 0.58,
+    rate: 0.94,
+    toneTag: 'Cyber Synth',
+    color: 'from-cyan-600 to-blue-700',
+  },
+  cheetah: {
+    id: 'cheetah',
+    name: 'Coach Cheetah',
+    avatar: '🐆',
+    description: 'High energy, fast & bouncy sports coach',
+    pitch: 1.28,
+    rate: 1.10,
+    toneTag: 'High Energy',
+    color: 'from-amber-500 to-orange-600',
+  },
+  detective: {
+    id: 'detective',
+    name: 'Detective Owl',
+    avatar: '🦉',
+    description: 'Calm, thoughtful mystery noir sleuth',
+    pitch: 0.88,
+    rate: 0.84,
+    genderPref: 'male',
+    toneTag: 'Calm Sleuth',
+    color: 'from-emerald-700 to-teal-800',
+  },
+  hero: {
+    id: 'hero',
+    name: 'Conjunction Hero',
+    avatar: '🦸',
+    description: 'Bold, boisterous & theatrical superhero',
+    pitch: 1.16,
+    rate: 0.96,
+    genderPref: 'male',
+    toneTag: 'Bold Hero',
+    color: 'from-rose-600 to-red-700',
+  },
+  professor: {
+    id: 'professor',
+    name: 'Professor Punctuation',
+    avatar: '👩‍🏫',
+    description: 'Crisp, articulate & scholarly teacher',
+    pitch: 1.02,
+    rate: 0.88,
+    genderPref: 'female',
+    toneTag: 'Articulate Teacher',
+    color: 'from-pink-600 to-purple-700',
+  },
+  painter: {
+    id: 'painter',
+    name: 'Penny Paintbrush',
+    avatar: '🎨',
+    description: 'Sweet, vibrant & melodic artist',
+    pitch: 1.34,
+    rate: 0.92,
+    genderPref: 'female',
+    toneTag: 'Melodic Artist',
+    color: 'from-fuchsia-500 to-pink-600',
+  },
+  explorer: {
+    id: 'explorer',
+    name: 'Explorer Aanya',
+    avatar: '👧',
+    description: 'Bright, cheerful & enthusiastic student',
+    pitch: 1.42,
+    rate: 0.96,
+    genderPref: 'female',
+    toneTag: 'Youthful Explorer',
+    color: 'from-emerald-500 to-teal-600',
+  },
+};
+
+export function inferVoiceProfile(characterName?: string, lessonTitle?: string): VoiceProfileId {
+  const combined = `${characterName || ''} ${lessonTitle || ''}`.toLowerCase();
+  if (combined.includes('wizard') || combined.includes('arthur') || combined.includes('leo') || combined.includes('magic') || combined.includes('noun') || combined.includes('article') || combined.includes('matrix')) {
+    return 'wizard';
+  }
+  if (combined.includes('robo') || combined.includes('bot') || combined.includes('gps') || combined.includes('place value') || combined.includes('tower') || combined.includes('tens')) {
+    return 'robot';
+  }
+  if (combined.includes('cheetah') || combined.includes('adverb') || combined.includes('speed') || combined.includes('fast') || combined.includes('comparison')) {
+    return 'cheetah';
+  }
+  if (combined.includes('detective') || combined.includes('owl') || combined.includes('preposition') || combined.includes('barnaby') || combined.includes('sleuth') || combined.includes('subtraction')) {
+    return 'detective';
+  }
+  if (combined.includes('hero') || combined.includes('conjunction') || combined.includes('captain') || combined.includes('plus') || combined.includes('addition') || combined.includes('super')) {
+    return 'hero';
+  }
+  if (combined.includes('professor') || combined.includes('doctor') || combined.includes('punctuation') || combined.includes('speech') || combined.includes('quote') || combined.includes('dialogue') || combined.includes('sentence')) {
+    return 'professor';
+  }
+  if (combined.includes('penny') || combined.includes('paint') || combined.includes('adjective') || combined.includes('color') || combined.includes('flora') || combined.includes('division') || combined.includes('brush')) {
+    return 'painter';
+  }
+  if (combined.includes('aanya') || combined.includes('explorer') || combined.includes('hopper') || combined.includes('counting') || combined.includes('student') || combined.includes('num-rec')) {
+    return 'explorer';
+  }
+  return 'wizard';
+}
+
+export interface SpeakOptions {
+  text: string;
+  lang?: 'English' | 'Hindi';
+  voiceProfile?: VoiceProfileId;
+  pitchMultiplier?: number;
+  rateMultiplier?: number;
+  onBoundary?: (charIndex: number, charLength?: number) => void;
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: () => void;
+}
+
 class SoundService {
   private audioCtx: AudioContext | null = null;
   private isSpeechActive = false;
+  private cachedVoices: SpeechSynthesisVoice[] = [];
+
+  constructor() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      this.cachedVoices = window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        this.cachedVoices = window.speechSynthesis.getVoices();
+      };
+    }
+  }
 
   private getAudioContext(): AudioContext {
     if (!this.audioCtx) {
@@ -13,30 +175,92 @@ class SoundService {
     return this.audioCtx;
   }
 
-  public speak(text: string, lang: 'English' | 'Hindi' = 'English', onEnd?: () => void) {
+  public getAvailableVoiceProfiles(): VoiceProfile[] {
+    return Object.values(VOICE_PROFILES);
+  }
+
+  public speak(
+    textOrOptions: string | SpeakOptions,
+    lang: 'English' | 'Hindi' = 'English',
+    onEnd?: () => void
+  ) {
     if (!('speechSynthesis' in window)) {
-      if (onEnd) onEnd();
+      if (typeof textOrOptions !== 'string' && textOrOptions.onEnd) {
+        textOrOptions.onEnd();
+      } else if (onEnd) {
+        onEnd();
+      }
       return;
     }
 
+    const options: SpeakOptions =
+      typeof textOrOptions === 'string'
+        ? { text: textOrOptions, lang, onEnd }
+        : textOrOptions;
+
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang === 'Hindi' ? 'hi-IN' : 'en-US';
-    utterance.rate = 0.9; // Friendly, clear pacing for children
-    utterance.pitch = 1.1; // Gentle, cheerful pitch
+
+    const utterance = new SpeechSynthesisUtterance(options.text);
+    const targetLang = options.lang || lang;
+    utterance.lang = targetLang === 'Hindi' ? 'hi-IN' : 'en-US';
+
+    const profile = options.voiceProfile ? VOICE_PROFILES[options.voiceProfile] : null;
+    const basePitch = profile ? profile.pitch : 1.05;
+    const baseRate = profile ? profile.rate : 0.90;
+
+    utterance.pitch = Math.max(0.4, Math.min(2.0, basePitch * (options.pitchMultiplier || 1)));
+    utterance.rate = Math.max(0.5, Math.min(1.8, baseRate * (options.rateMultiplier || 1)));
+
+    // Choose best matching browser voice for the profile
+    if (this.cachedVoices.length > 0) {
+      const langVoices = this.cachedVoices.filter((v) =>
+        targetLang === 'Hindi'
+          ? v.lang.toLowerCase().startsWith('hi')
+          : v.lang.toLowerCase().startsWith('en')
+      );
+
+      if (langVoices.length > 0) {
+        if (profile?.genderPref === 'female') {
+          const femaleVoice = langVoices.find((v) =>
+            /female|samantha|zira|victoria|karen|moira|fiona|veena/i.test(v.name)
+          );
+          if (femaleVoice) utterance.voice = femaleVoice;
+        } else if (profile?.genderPref === 'male') {
+          const maleVoice = langVoices.find((v) =>
+            /male|david|daniel|alex|george|rishi|fred|arthur/i.test(v.name)
+          );
+          if (maleVoice) utterance.voice = maleVoice;
+        } else {
+          // Default selection
+          utterance.voice = langVoices[0];
+        }
+      }
+    }
 
     utterance.onstart = () => {
       this.isSpeechActive = true;
+      if (options.onStart) options.onStart();
     };
+
+    if (options.onBoundary) {
+      utterance.onboundary = (event: SpeechSynthesisEvent) => {
+        if (options.onBoundary) {
+          options.onBoundary(event.charIndex, (event as unknown as { charLength?: number }).charLength || 5);
+        }
+      };
+    }
 
     utterance.onend = () => {
       this.isSpeechActive = false;
-      if (onEnd) onEnd();
+      if (options.onEnd) options.onEnd();
+      if (typeof textOrOptions === 'string' && onEnd) onEnd();
     };
 
     utterance.onerror = () => {
       this.isSpeechActive = false;
-      if (onEnd) onEnd();
+      if (options.onError) options.onError();
+      if (options.onEnd) options.onEnd();
+      if (typeof textOrOptions === 'string' && onEnd) onEnd();
     };
 
     window.speechSynthesis.speak(utterance);

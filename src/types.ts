@@ -1,6 +1,6 @@
 export type UserRole = 'CHILD' | 'PARENT' | 'TEACHER';
 
-export type NavigationTab = 'HOME' | 'LEARN' | 'PRACTICE' | 'JOURNEY' | 'PROFILE';
+export type NavigationTab = 'HOME' | 'LEARN' | 'PRACTICE' | 'PUZZLES' | 'JOURNEY' | 'PROFILE';
 
 export type SkillStatus = 'NEEDS_SUPPORT' | 'LEARNING' | 'MASTERED' | 'LOCKED';
 
@@ -80,6 +80,22 @@ export interface Question {
   isReassessment?: boolean;
 }
 
+export interface StorySceneWorkingExample {
+  type: 'transformer' | 'sandbox' | 'sentence' | 'comparison' | 'connector' | 'placement' | 'counter' | 'vowel_magnet' | 'time_machine' | 'brush' | 'traffic_lights';
+  title: string;
+  instruction: string;
+  interactiveItems?: {
+    id: string;
+    label: string;
+    subLabel?: string;
+    resultText: string;
+    badgeColor?: string;
+    icon?: string;
+    category?: string;
+  }[];
+  activeDemoLabel?: string;
+}
+
 export interface StoryScene {
   sceneNumber: number;
   title: string;
@@ -101,6 +117,7 @@ export interface StoryScene {
     correct: string;
     feedback: string;
   };
+  workingExample?: StorySceneWorkingExample;
 }
 
 export interface SongVerse {
@@ -176,7 +193,7 @@ export interface Student {
   hasCompletedAssessment: boolean;
   activeSkillId: string;
   currentScreen: 'ONBOARDING' | 'PROFILE_SETUP' | 'SKILL_CHECK' | 'SKILL_RESULT' | 'MAIN_APP';
-  activeTab: 'HOME' | 'LEARN' | 'PRACTICE' | 'JOURNEY' | 'PROFILE';
+  activeTab: 'HOME' | 'LEARN' | 'PRACTICE' | 'PUZZLES' | 'JOURNEY' | 'PROFILE';
   viewMode: UserRole;
   completedActivitiesCount: number;
   creditPoints: number;

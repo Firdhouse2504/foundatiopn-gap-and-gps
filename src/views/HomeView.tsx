@@ -5,7 +5,7 @@ import { soundService } from '../services/soundService';
 
 interface HomeViewProps {
   student: Student;
-  onNavigateTab: (tab: 'HOME' | 'LEARN' | 'PRACTICE' | 'JOURNEY' | 'PROFILE') => void;
+  onNavigateTab: (tab: 'HOME' | 'LEARN' | 'PRACTICE' | 'PUZZLES' | 'JOURNEY' | 'PROFILE') => void;
   onStartSkillLesson: (skillId: string) => void;
   onStartQuickPractice: () => void;
   onSwitchSubject?: (subject: SubjectType) => void;
@@ -246,6 +246,48 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 {activeSkill.name}
               </h3>
             </div>
+          </div>
+        </div>
+
+        {/* Bento Full-Width Math Puzzle Quest Banner (Col 12) */}
+        <div
+          onClick={() => {
+            soundService.playTapSound();
+            onNavigateTab('PUZZLES');
+          }}
+          className="lg:col-span-12 bg-gradient-to-r from-blue-900 via-indigo-900 to-purple-950 rounded-3xl p-6 sm:p-7 text-white shadow-lg border border-blue-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 cursor-pointer hover:scale-[1.01] transition-all relative overflow-hidden group"
+        >
+          <div className="absolute -right-8 -bottom-8 w-40 h-40 rounded-full bg-blue-500/10 blur-xl pointer-events-none" />
+          <div className="relative z-10">
+            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[11px] uppercase tracking-wider">
+                🧩 New Feature
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-white/20 text-white text-xs font-semibold">
+                Basic ➔ Intermediate ➔ Advance ➔ Master
+              </span>
+            </div>
+            <h3 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+              <span>Math Brain Teasers & Logic Puzzles</span>
+              <span className="text-amber-400 group-hover:translate-x-1 transition-transform">→</span>
+            </h3>
+            <p className="text-blue-200 text-xs sm:text-sm font-medium mt-0.5 max-w-2xl">
+              Solve interactive scale balances, 3x3 magic squares, fruit ciphers, number pyramids, and cryptarithm vaults!
+            </p>
+          </div>
+
+          <div className="relative z-10 flex items-center gap-2 shrink-0">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                soundService.playTapSound();
+                onNavigateTab('PUZZLES');
+              }}
+              className="px-5 py-2.5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-md transition-all active:scale-95 flex items-center gap-1.5"
+            >
+              <span>Play Puzzles</span>
+              <span className="material-symbols-outlined text-base">extension</span>
+            </button>
           </div>
         </div>
 

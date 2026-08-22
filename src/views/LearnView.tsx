@@ -23,10 +23,18 @@ export const LearnView: React.FC<LearnViewProps> = ({
   const currentSubject = student.activeSubject || 'MATH';
   const defaultSkillId = currentSubject === 'ENGLISH' ? 'nouns-pronouns' : 'place-val';
 
+  const [selectedSkillId, setSelectedSkillId] = useState<string>(
+    student.activeSkillId || defaultSkillId
+  );
+
+  const subjectSkills = FOUNDATIONAL_SKILLS.filter(
+    (s) => (s.subjectType || 'MATH') === currentSubject
+  );
+
   const activeSkill =
-    FOUNDATIONAL_SKILLS.find((s) => s.id === student.activeSkillId) ||
+    FOUNDATIONAL_SKILLS.find((s) => s.id === selectedSkillId) ||
     FOUNDATIONAL_SKILLS.find((s) => s.id === defaultSkillId) ||
-    FOUNDATIONAL_SKILLS[3];
+    FOUNDATIONAL_SKILLS[0];
 
   const lesson =
     LESSON_CONTENT_MAP[activeSkill.id] ||
@@ -35,9 +43,18 @@ export const LearnView: React.FC<LearnViewProps> = ({
 
   const isEnglishSubject = activeSkill.subjectType === 'ENGLISH' || currentSubject === 'ENGLISH';
 
-  const [activeTab, setActiveTab] = useState<ContentType>('EXPLORE');
+  const [activeTab, setActiveTab] = useState<ContentType>('WATCH');
   const [rewardToast, setRewardToast] = useState<{ points: number; message: string } | null>(null);
   const [hasCompletedDoActivity, setHasCompletedDoActivity] = useState(false);
+
+  const handleSelectSkill = (skillId: string) => {
+    soundService.playTapSound();
+    setSelectedSkillId(skillId);
+    if (onStudentUpdated) {
+      const updated = storageService.setActiveSkill(student, skillId);
+      onStudentUpdated(updated);
+    }
+  };
 
   // Math DO Sandbox state
   const [sandboxTens, setSandboxTens] = useState(2);
@@ -129,6 +146,50 @@ export const LearnView: React.FC<LearnViewProps> = ({
           <span className="material-symbols-outlined fill text-xl text-amber-600">music_note</span>
           <span className="text-xs font-black uppercase tracking-wider">Song Studio</span>
         </button>
+      </div>
+
+      {/* Exercise Selection Carousel / Grid */}
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-black uppercase tracking-wider text-slate-500">
+            {isEnglishSubject ? '📚 English Grammar Exercises (Watch & Learn)' : '🧮 Math Topics'}
+          </span>
+          <span className="text-xs font-bold text-slate-400">
+            {subjectSkills.findIndex((s) => s.id === activeSkill.id) + 1} of {subjectSkills.length}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
+          {subjectSkills.map((skill, index) => {
+            const isSelected = skill.id === activeSkill.id;
+            return (
+              <button
+                key={skill.id}
+                onClick={() => handleSelectSkill(skill.id)}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl whitespace-nowrap text-xs font-black border transition-all cursor-pointer shrink-0 ${
+                  isSelected
+                    ? isEnglishSubject
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm scale-102'
+                      : 'bg-blue-600 text-white border-blue-600 shadow-sm scale-102'
+                    : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black ${
+                  isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                }`}>
+                  {index + 1}
+                </span>
+                <span>{skill.name}</span>
+                {skill.level && (
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold ${
+                    isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                  }`}>
+                    {skill.level}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Multimodal Mode Selector Tabs */}
