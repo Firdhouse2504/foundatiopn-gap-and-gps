@@ -1,0 +1,6 @@
+{
+  "name": "Personal Learning GPS",
+  "description": "Adaptive EdTech GPS for foundational numeracy and English literacy learning gap remediation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
