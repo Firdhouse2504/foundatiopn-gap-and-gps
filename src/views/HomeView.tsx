@@ -4,6 +4,7 @@ import { getSkillsForSubject } from '../data/skillsData';
 import { soundService } from '../services/soundService';
 import { puzzleStreakService } from '../services/puzzleStreakService';
 import { DailyLeaderboard } from '../components/DailyLeaderboard';
+import { StudentCheersPanel } from '../components/StudentCheersPanel';
 
 interface HomeViewProps {
   student: Student;
@@ -66,6 +67,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* My Cheers (Read-Only Teacher Appreciation & New Cheer Notification) */}
+      <StudentCheersPanel />
 
       {/* Main "What to do next" Hero Card */}
       <div

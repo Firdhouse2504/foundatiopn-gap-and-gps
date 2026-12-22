@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { authService, AuthUser } from '../services/authService';
+import { cheersService, StudentCheer } from '../services/cheersService';
 import { Student } from '../types';
 import { FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
@@ -262,6 +263,8 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [selectedChildId, setSelectedChildId] = useState<string>('');
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [childCheers, setChildCheers] = useState<StudentCheer[]>([]);
+  const [isLoadingCheers, setIsLoadingCheers] = useState(false);
 
   // Child link request form
   const [showAddChildForm, setShowAddChildForm] = useState(false);
@@ -294,6 +297,30 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   useEffect(() => {
     void loadParentData();
   }, [loadParentData]);
+
+  useEffect(() => {
+    const activeId = selectedChildId || linkedChildren[0]?.id || '';
+    if (!activeId) {
+      setChildCheers([]);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingCheers(true);
+    cheersService
+      .getParentChildCheers(activeId)
+      .then((list) => {
+        if (!cancelled) setChildCheers(list);
+      })
+      .catch(() => {
+        if (!cancelled) setChildCheers([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingCheers(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedChildId, linkedChildren]);
 
   const handleRequestChildLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -762,6 +789,29 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                 )}
               </div>
 
+              {childCheers.length > 0 && (
+                <div className="bg-emerald-50/70 rounded-3xl border border-emerald-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className="text-2xl">{childCheers[0].emoji}</span>
+                    <div>
+                      <p className="text-sm font-black text-slate-900">
+                        {childCheers.length} Teacher Cheer{childCheers.length === 1 ? '' : 's'} Received
+                      </p>
+                      <p className="text-xs text-emerald-900 font-medium">
+                        Latest from {childCheers[0].teacherName}: "{childCheers[0].message}"
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('ACTIVITY')}
+                    className="text-xs font-bold text-emerald-800 hover:underline whitespace-nowrap cursor-pointer self-start sm:self-auto"
+                  >
+                    View Cheers →
+                  </button>
+                </div>
+              )}
+
               {pendingRequestsCount > 0 && renderRequestHistory()}
             </div>
           )}
@@ -984,6 +1034,48 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                         </div>
                         <span className="text-xs text-slate-400 whitespace-nowrap">
                           {formatShortDate(evt.timestamp)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {/* Read-Only Teacher Cheers for Verified Linked Child */}
+              <div className="bg-white rounded-3xl border border-emerald-200/80 p-6 shadow-xs space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-black text-slate-900">
+                      Teacher Cheers for {selectedChild.name}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Read-only appreciation notes sent by the Class Teacher.
+                    </p>
+                  </div>
+                </div>
+
+                {isLoadingCheers ? (
+                  <p className="text-xs text-slate-500">Loading cheers...</p>
+                ) : childCheers.length === 0 ? (
+                  <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-5 border border-dashed border-slate-200 text-center">
+                    No teacher cheers received yet for {selectedChild.name}.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {childCheers.map((cheer) => (
+                      <div key={cheer.id} className="py-3 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <span className="text-2xl leading-none mt-0.5">{cheer.emoji}</span>
+                          <div>
+                            <p className="text-sm font-bold text-slate-900 break-words">
+                              {cheer.message}
+                            </p>
+                            <p className="text-xs text-emerald-700 font-semibold">
+                              From {cheer.teacherName}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-xs text-slate-400 whitespace-nowrap tabular-nums">
+                          {formatShortDate(cheer.createdAt)}
                         </span>
                       </div>
                     ))}

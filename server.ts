@@ -20,6 +20,7 @@ import {
   buildAppsScriptTemplate,
   sanitizeSheetCell,
 } from './server/loginActivityStore';
+import { cheersStore, PREDEFINED_CHEERS } from './server/cheersStore';
 
 interface TelemetryEvent {
   id: string;
@@ -1644,6 +1645,100 @@ async function startServer() {
     persistAppData();
     return res.json({ success: true, message: 'Collected dataset cleared successfully' });
   });
+
+  // ==========================================
+  // SECURE TEACHER-TO-STUDENT CHEERS & APPRECIATION APIs
+  // ==========================================
+
+  app.get('/api/teacher/cheers/presets', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+    return res.json({ presets: PREDEFINED_CHEERS });
+  });
+
+  app.get('/api/teacher/cheers', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const studentIdFilter =
+      typeof req.query.studentId === 'string' && req.query.studentId.trim()
+        ? req.query.studentId.trim()
+        : undefined;
+    const cheers = cheersStore.listByTeacher(req.authUser!.id, studentIdFilter);
+    return res.json({ cheers });
+  });
+
+  app.post('/api/teacher/cheers', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    // Defense-in-depth: ensure teacher account is active and never trust client teacherId/teacherName
+    const teacher = authStore.getUserById(req.authUser!.id);
+    if (!teacher || teacher.role !== 'TEACHER' || teacher.status !== 'ACTIVE') {
+      return res.status(403).json({ error: 'Only active Class Teachers can send cheers.' });
+    }
+
+    const studentId = typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
+    if (!studentId) {
+      return res.status(400).json({ error: 'Please select a student to cheer.' });
+    }
+
+    const student = authStore.getUserById(studentId);
+    if (!student || student.role !== 'STUDENT' || student.status !== 'ACTIVE') {
+      return res.status(404).json({ error: 'Selected student account was not found or is inactive.' });
+    }
+
+    const presetId = typeof req.body?.presetId === 'string' ? req.body.presetId.trim() : undefined;
+    const customMessage =
+      typeof req.body?.customMessage === 'string' ? req.body.customMessage : undefined;
+
+    const result = cheersStore.createCheer({
+      teacherId: teacher.id,
+      teacherName: teacher.name,
+      studentId: student.id,
+      studentName: student.name,
+      studentGrade: student.grade || 'Class 5',
+      presetId,
+      customMessage,
+    });
+
+    if (result.error || !result.cheer) {
+      return res.status(400).json({ error: result.error || 'Could not send cheer.' });
+    }
+
+    return res.status(201).json({ success: true, cheer: result.cheer });
+  });
+
+  app.get('/api/student/cheers', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
+    const cheers = cheersStore.listForStudent(req.authUser!.id);
+    const unreadCount = cheers.filter((c) => !c.read).length;
+    return res.json({ cheers, unreadCount });
+  });
+
+  app.post(
+    '/api/student/cheers/:id/read',
+    requireRole('STUDENT'),
+    (req: AuthedRequest, res: Response) => {
+      const cheerId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const result = cheersStore.markAsRead(cheerId, req.authUser!.id);
+      if (result.error || !result.cheer) {
+        return res.status(404).json({ error: result.error || 'Cheer not found.' });
+      }
+      return res.json({ success: true, cheer: result.cheer });
+    }
+  );
+
+  app.get(
+    '/api/parent/children/:studentId/cheers',
+    requireRole('PARENT'),
+    (req: AuthedRequest, res: Response) => {
+      const studentId = typeof req.params.studentId === 'string' ? req.params.studentId.trim() : '';
+      const parent = authStore.getUserById(req.authUser!.id);
+      if (!parent || parent.role !== 'PARENT' || !parent.linkedStudentIds.includes(studentId)) {
+        return res.status(403).json({
+          error: 'Access denied. You can only view cheers for your verified linked child.',
+        });
+      }
+      const student = authStore.getUserById(studentId);
+      if (!student || student.role !== 'STUDENT') {
+        return res.status(404).json({ error: 'Student account not found.' });
+      }
+      const cheers = cheersStore.listForStudent(student.id);
+      return res.json({ cheers });
+    }
+  );
 
   // ==========================================
   // VITE MIDDLEWARE & STATIC ASSET SERVING

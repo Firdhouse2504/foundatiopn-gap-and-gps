@@ -6,6 +6,7 @@ import { authService, AuthUser } from '../services/authService';
 import { TeacherFirestorePanel } from '../components/TeacherFirestorePanel';
 import { TeacherAccountApprovalsPanel } from '../components/TeacherAccountApprovalsPanel';
 import { TeacherLoginActivityPanel } from '../components/TeacherLoginActivityPanel';
+import { TeacherSendCheersPanel } from '../components/TeacherSendCheersPanel';
 
 interface TeacherDashboardViewProps {
   student?: Student;
@@ -13,7 +14,7 @@ interface TeacherDashboardViewProps {
   onLogout: () => void;
 }
 
-type TeacherTab = 'OVERVIEW' | 'STUDENTS' | 'GAPS' | 'LOGIN_ACTIVITY' | 'ACCOUNTS';
+type TeacherTab = 'OVERVIEW' | 'STUDENTS' | 'GAPS' | 'CHEERS' | 'LOGIN_ACTIVITY' | 'ACCOUNTS';
 
 interface StudentSummary {
   id: string;
@@ -189,6 +190,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     { id: 'OVERVIEW', label: 'Class Overview', icon: 'dashboard' },
     { id: 'STUDENTS', label: 'Student Management', icon: 'groups' },
     { id: 'GAPS', label: 'Learning Gap Analysis', icon: 'analytics' },
+    { id: 'CHEERS', label: 'Send Cheers', icon: 'celebration' },
     { id: 'LOGIN_ACTIVITY', label: 'Student Login Activity', icon: 'fact_check' },
     { id: 'ACCOUNTS', label: 'Account Management', icon: 'admin_panel_settings' },
   ];
@@ -677,7 +679,10 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
         </div>
       )}
 
-      {/* SECTION 4: STUDENT LOGIN ACTIVITY */}
+      {/* SECTION 4: SEND CHEERS */}
+      {activeTab === 'CHEERS' && <TeacherSendCheersPanel />}
+
+      {/* SECTION 5: STUDENT LOGIN ACTIVITY */}
       {activeTab === 'LOGIN_ACTIVITY' && <TeacherLoginActivityPanel />}
 
       {/* SECTION 5: ACCOUNT MANAGEMENT */}
