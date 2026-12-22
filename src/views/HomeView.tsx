@@ -3,7 +3,7 @@ import { Student, StudentSkill, SubjectType } from '../types';
 import { getSkillsForSubject } from '../data/skillsData';
 import { soundService } from '../services/soundService';
 import { puzzleStreakService } from '../services/puzzleStreakService';
-import { DailyLeaderboard } from '../components/DailyLeaderboard';
+import { MyRankCard } from '../components/MyRankCard';
 import { StudentCheersPanel } from '../components/StudentCheersPanel';
 
 interface HomeViewProps {
@@ -265,8 +265,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </div>
 
-      {/* Friendly Daily Leaderboard */}
-      <DailyLeaderboard student={student} onNavigateTab={onNavigateTab} />
+      {/* My Real Class Rank (Privacy-Safe, Zero Peer Cheer Controls) */}
+      <MyRankCard student={student} onNavigateTab={onNavigateTab} />
     </div>
   );
 };

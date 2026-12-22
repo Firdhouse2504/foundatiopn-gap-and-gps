@@ -752,15 +752,154 @@ async function startServer() {
     };
   };
 
+  const normalizeGrade = (raw?: string): 'Class 3' | 'Class 4' | 'Class 5' => {
+    const trimmed = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (trimmed === 'class 3' || trimmed === 'grade 3' || trimmed === '3') return 'Class 3';
+    if (trimmed === 'class 4' || trimmed === 'grade 4' || trimmed === '4') return 'Class 4';
+    return 'Class 5';
+  };
+
+  const computeStudentScoreDetails = (stuUser: SafeUser) => {
+    const record = studentRecords[stuUser.id] || null;
+    const attempts = collectedAttempts.filter((a) => a.studentId === stuUser.id);
+    const events = collectedEvents.filter((e) => e.studentId === stuUser.id);
+    const skillsMap: Record<string, any> =
+      record?.skills && typeof record.skills === 'object' ? record.skills : {};
+    const skillEntries = Object.values(skillsMap);
+
+    const recordPoints = Math.max(0, Math.round(Number(record?.creditPoints) || 0));
+    const attemptCreditsSum = attempts.reduce(
+      (sum, a) => sum + (a.isCorrect ? Math.max(0, Math.round(Number(a.creditsAwarded) || 0)) : 0),
+      0
+    );
+    const points = Math.max(recordPoints, attemptCreditsSum);
+
+    const masteredSkillsCount = skillEntries.filter((s: any) => s?.status === 'MASTERED').length;
+    const lessonEventsCount = events.filter(
+      (e) => e.eventType === 'LESSON_COMPLETED' || e.eventType === 'SKILL_MASTERED'
+    ).length;
+    const completedLessonsCount = Math.max(
+      Math.max(0, Math.round(Number(record?.completedActivitiesCount) || 0)),
+      lessonEventsCount
+    );
+    const correctAttempts = attempts.filter((a) => a.isCorrect).length;
+    const grade = normalizeGrade(stuUser.grade || record?.grade);
+
+    return {
+      studentId: stuUser.id,
+      grade,
+      points,
+      masteredSkillsCount,
+      completedLessonsCount,
+      correctAttempts,
+      updatedAt:
+        attempts[0]?.timestamp || events[0]?.timestamp || record?.updatedAt || stuUser.updatedAt,
+    };
+  };
+
+  const computeClassRankingMap = () => {
+    const activeStudents = authStore
+      .listStudents()
+      .filter((u) => u.status === 'ACTIVE');
+
+    const byGrade = new Map<string, ReturnType<typeof computeStudentScoreDetails>[]>();
+    for (const stu of activeStudents) {
+      const details = computeStudentScoreDetails(stu);
+      const list = byGrade.get(details.grade) || [];
+      list.push(details);
+      byGrade.set(details.grade, list);
+    }
+
+    const rankMap = new Map<
+      string,
+      {
+        studentId: string;
+        grade: 'Class 3' | 'Class 4' | 'Class 5';
+        rank: number;
+        totalStudentsInClass: number;
+        points: number;
+        masteredSkillsCount: number;
+        completedLessonsCount: number;
+        correctAttempts: number;
+        isTied: boolean;
+        tiedCount: number;
+        isTopRank: boolean;
+        nextRank: number | null;
+        nextRankPoints: number | null;
+        pointsToNextRank: number;
+        progressToNextRankPercent: number;
+        updatedAt: string;
+      }
+    >();
+
+    for (const [grade, list] of byGrade.entries()) {
+      // Sort descending by consistent score (points)
+      list.sort((a, b) => b.points - a.points);
+
+      // Standard competition ranking (1, 1, 3)
+      const ranked: Array<{ entry: (typeof list)[number]; rank: number }> = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const rank = i > 0 && list[i].points === list[i - 1].points ? ranked[i - 1].rank : i + 1;
+        ranked.push({ entry: list[i], rank });
+      }
+
+      const countByPoints = new Map<number, number>();
+      for (const r of ranked) {
+        countByPoints.set(r.entry.points, (countByPoints.get(r.entry.points) || 0) + 1);
+      }
+
+      for (const item of ranked) {
+        const myPoints = item.entry.points;
+        const tiedCount = countByPoints.get(myPoints) || 1;
+        const isTied = tiedCount > 1;
+
+        // Nearest higher score in the same class
+        const higherEntries = ranked.filter((r) => r.entry.points > myPoints);
+        const nextTier = higherEntries.length > 0 ? higherEntries[higherEntries.length - 1] : null;
+        const isTopRank = !nextTier;
+        const nextRank = nextTier ? nextTier.rank : null;
+        const nextRankPoints = nextTier ? nextTier.entry.points : null;
+        const pointsToNextRank = nextRankPoints !== null ? Math.max(0, nextRankPoints - myPoints) : 0;
+        const progressToNextRankPercent = isTopRank
+          ? 100
+          : nextRankPoints && nextRankPoints > 0
+          ? Math.min(99, Math.max(0, Math.round((myPoints / nextRankPoints) * 100)))
+          : 0;
+
+        rankMap.set(item.entry.studentId, {
+          studentId: item.entry.studentId,
+          grade: grade as 'Class 3' | 'Class 4' | 'Class 5',
+          rank: item.rank,
+          totalStudentsInClass: list.length,
+          points: myPoints,
+          masteredSkillsCount: item.entry.masteredSkillsCount,
+          completedLessonsCount: item.entry.completedLessonsCount,
+          correctAttempts: item.entry.correctAttempts,
+          isTied,
+          tiedCount,
+          isTopRank,
+          nextRank,
+          nextRankPoints,
+          pointsToNextRank,
+          progressToNextRankPercent,
+          updatedAt: item.entry.updatedAt,
+        });
+      }
+    }
+
+    return rankMap;
+  };
+
   app.get('/api/parent/children', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
     const parent = authStore.getUserById(req.authUser!.id);
     if (!parent) return res.status(404).json({ error: 'Parent account not found.' });
+    const rankMap = computeClassRankingMap();
 
     const children = parent.linkedStudentIds
       .map((studentId) => {
         const stuUser = authStore.getUserById(studentId);
         if (!stuUser || stuUser.role !== 'STUDENT') return null;
-        return computeStudentSummary({
+        const summary = computeStudentSummary({
           id: stuUser.id,
           name: stuUser.name,
           email: stuUser.email,
@@ -772,6 +911,10 @@ async function startServer() {
           createdAt: stuUser.createdAt,
           updatedAt: stuUser.updatedAt,
         });
+        return {
+          ...summary,
+          classRank: rankMap.get(stuUser.id) || null,
+        };
       })
       .filter(Boolean);
 
@@ -835,7 +978,11 @@ async function startServer() {
   // Real-data Teacher Classroom Dashboard (zero hardcoded students or demo stats)
   app.get('/api/teacher/dashboard', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
     const allStudents = authStore.listStudents();
-    const studentSummaries = allStudents.map(computeStudentSummary);
+    const rankMap = computeClassRankingMap();
+    const studentSummaries = allStudents.map((stu) => ({
+      ...computeStudentSummary(stu),
+      classRank: rankMap.get(stu.id) || null,
+    }));
 
     const activeStudents = studentSummaries.filter((s) => s.isActive).length;
     const studentsNeedingSupport = studentSummaries.filter((s) => s.needsSupport).length;
@@ -1372,6 +1519,10 @@ async function startServer() {
         return res.status(400).json({ error: 'Missing required fields: skillId, isCorrect' });
       }
 
+      const safeCredits = Boolean(isCorrect)
+        ? Math.min(100, Math.max(0, Math.round(Number(creditsAwarded) || 0)))
+        : 0;
+
       const attemptRecord: QuestionAttemptRecord = {
         id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         studentId: req.authUser!.id,
@@ -1384,14 +1535,23 @@ async function startServer() {
         correctAnswer,
         isCorrect: Boolean(isCorrect),
         scoreChange: Number(scoreChange) || 0,
-        creditsAwarded: Number(creditsAwarded) || 0,
-        timeSpentMs: Number(timeSpentMs) || 0,
+        creditsAwarded: safeCredits,
+        timeSpentMs: Math.max(0, Number(timeSpentMs) || 0),
         timestamp: new Date().toISOString(),
       };
 
       collectedAttempts.unshift(attemptRecord);
       if (collectedAttempts.length > 5000) {
         collectedAttempts.pop();
+      }
+
+      if (safeCredits > 0 && studentRecords[attemptRecord.studentId]) {
+        const currentCredits = Math.max(
+          0,
+          Math.round(Number(studentRecords[attemptRecord.studentId].creditPoints) || 0)
+        );
+        studentRecords[attemptRecord.studentId].creditPoints = currentCredits + safeCredits;
+        studentRecords[attemptRecord.studentId].updatedAt = attemptRecord.timestamp;
       }
 
       collectedEvents.unshift({
@@ -1427,16 +1587,18 @@ async function startServer() {
         return res.status(400).json({ error: 'Missing valid student payload' });
       }
 
-      // Server always enforces the authenticated student's own ID & name (cannot spoof another user or change role)
+      // Server always enforces the authenticated student's own ID, name & registered class
       const ownerId = req.authUser!.id;
+      const safeCredits = Math.max(0, Math.round(Number(student.creditPoints) || 0));
+      const safeCompleted = Math.max(0, Math.round(Number(student.completedActivitiesCount) || 0));
       studentRecords[ownerId] = {
         id: ownerId,
         name: req.authUser!.name,
-        grade: student.grade || req.authUser!.grade || 'Class 5',
+        grade: req.authUser!.grade || normalizeGrade(student.grade),
         language: student.language || req.authUser!.language || 'English',
         activeSkillId: student.activeSkillId || 'place-val',
-        creditPoints: Number(student.creditPoints) || 0,
-        completedActivitiesCount: Number(student.completedActivitiesCount) || 0,
+        creditPoints: safeCredits,
+        completedActivitiesCount: safeCompleted,
         skills: student.skills || {},
         lastActive: 'Just now',
         updatedAt: new Date().toISOString(),
@@ -1737,6 +1899,42 @@ async function startServer() {
       }
       const cheers = cheersStore.listForStudent(student.id);
       return res.json({ cheers });
+    }
+  );
+
+  // ==========================================
+  // CLASS RANKING ENDPOINTS (Privacy-Safe, No Other Students' PII)
+  // ==========================================
+  app.get('/api/student/rank', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
+    const rankMap = computeClassRankingMap();
+    const myRank = rankMap.get(req.authUser!.id);
+    if (!myRank) {
+      return res.status(404).json({ error: 'Ranking data is not available yet.' });
+    }
+    return res.json({ rank: myRank });
+  });
+
+  app.get(
+    '/api/parent/children/:studentId/rank',
+    requireRole('PARENT'),
+    (req: AuthedRequest, res: Response) => {
+      const studentId = typeof req.params.studentId === 'string' ? req.params.studentId.trim() : '';
+      const parent = authStore.getUserById(req.authUser!.id);
+      if (!parent || parent.role !== 'PARENT' || !parent.linkedStudentIds.includes(studentId)) {
+        return res.status(403).json({
+          error: 'Access denied. You can only view ranking for your verified linked child.',
+        });
+      }
+      const student = authStore.getUserById(studentId);
+      if (!student || student.role !== 'STUDENT') {
+        return res.status(404).json({ error: 'Student account not found.' });
+      }
+      const rankMap = computeClassRankingMap();
+      const childRank = rankMap.get(student.id);
+      if (!childRank) {
+        return res.status(404).json({ error: 'Ranking data is not available yet.' });
+      }
+      return res.json({ rank: childRank });
     }
   );
 

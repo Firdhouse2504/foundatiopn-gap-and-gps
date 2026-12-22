@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { authService, AuthUser } from '../services/authService';
 import { cheersService, StudentCheer } from '../services/cheersService';
+import { rankingService, ClassRankInfo } from '../services/rankingService';
 import { Student } from '../types';
 import { FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
@@ -265,6 +266,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [childCheers, setChildCheers] = useState<StudentCheer[]>([]);
   const [isLoadingCheers, setIsLoadingCheers] = useState(false);
+  const [childRank, setChildRank] = useState<ClassRankInfo | null>(null);
 
   // Child link request form
   const [showAddChildForm, setShowAddChildForm] = useState(false);
@@ -302,6 +304,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     const activeId = selectedChildId || linkedChildren[0]?.id || '';
     if (!activeId) {
       setChildCheers([]);
+      setChildRank(null);
       return;
     }
     let cancelled = false;
@@ -316,6 +319,14 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       })
       .finally(() => {
         if (!cancelled) setIsLoadingCheers(false);
+      });
+    rankingService
+      .getParentChildRank(activeId)
+      .then((info) => {
+        if (!cancelled) setChildRank(info);
+      })
+      .catch(() => {
+        if (!cancelled) setChildRank(null);
       });
     return () => {
       cancelled = true;
@@ -788,6 +799,59 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {childRank && (
+                <div className="bg-gradient-to-br from-amber-50 via-yellow-50/60 to-white rounded-3xl border border-amber-200 p-5 sm:p-6 shadow-xs space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                      <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-white flex flex-col items-center justify-center shadow-sm shrink-0">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-white/85 leading-none">
+                          Rank
+                        </span>
+                        <span className="text-2xl font-black leading-none mt-0.5">
+                          #{childRank.rank}
+                        </span>
+                      </div>
+                      <div>
+                        <p className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                          Class Rank (Read-Only)
+                        </p>
+                        <h3 className="text-lg sm:text-xl font-black text-slate-900">
+                          {childRank.rank === 1 ? '🏆' : childRank.rank === 2 ? '🥈' : childRank.rank === 3 ? '🥉' : '⭐'}{' '}
+                          #{childRank.rank} out of {childRank.totalStudentsInClass}{' '}
+                          {childRank.totalStudentsInClass === 1 ? 'student' : 'students'} in {childRank.grade}
+                        </h3>
+                        <p className="text-xs text-slate-600 font-medium mt-0.5">
+                          {childRank.points} points earned
+                          {childRank.isTied
+                            ? ` • Tied with ${childRank.tiedCount - 1} ${
+                                childRank.tiedCount - 1 === 1 ? 'classmate' : 'classmates'
+                              }`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-left sm:text-right shrink-0">
+                      <p className="text-xs font-bold text-slate-600">
+                        {childRank.isTopRank
+                          ? 'Top Rank in Class'
+                          : `${childRank.pointsToNextRank} pts to Rank #${childRank.nextRank}`}
+                      </p>
+                      <p className="text-sm font-black text-amber-800 mt-0.5">
+                        {childRank.progressToNextRankPercent}% progress
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="w-full h-2.5 bg-amber-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all duration-700"
+                      style={{ width: `${Math.max(4, childRank.progressToNextRankPercent)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {childCheers.length > 0 && (
                 <div className="bg-emerald-50/70 rounded-3xl border border-emerald-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
