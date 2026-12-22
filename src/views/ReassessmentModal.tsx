@@ -55,7 +55,13 @@ export const ReassessmentModal: React.FC<ReassessmentModalProps> = ({
         student,
         question.skillId,
         true,
-        'REASSESSMENT'
+        'REASSESSMENT',
+        {
+          questionId: question.id,
+          questionPrompt: question.prompt,
+          selectedAnswer: selectedOption ?? '',
+          correctAnswer: question.correctAnswer,
+        }
       );
       onStudentUpdated(updatedStudent);
 
@@ -70,7 +76,13 @@ export const ReassessmentModal: React.FC<ReassessmentModalProps> = ({
         student,
         question.skillId,
         false,
-        'REASSESSMENT'
+        'REASSESSMENT',
+        {
+          questionId: question.id,
+          questionPrompt: question.prompt,
+          selectedAnswer: selectedOption ?? '',
+          correctAnswer: question.correctAnswer,
+        }
       );
       onStudentUpdated(updatedStudent);
     }

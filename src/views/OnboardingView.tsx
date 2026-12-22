@@ -55,20 +55,20 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               <span className="material-symbols-outlined text-2xl">arrow_forward</span>
             </button>
 
-            {/* Try Demo Button */}
+            {/* Student Sign In Button */}
             <button
               onClick={() => {
-                soundService.playSuccessChime();
+                soundService.playTapSound();
                 onTryDemo();
               }}
-              className="w-full sm:w-auto px-6 py-4 bg-white text-[#005da7] font-heading font-bold text-base rounded-full ambient-shadow hover:bg-[#eef4ff] transition-all border-2 border-[#005da7] flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-6 py-4 bg-white text-[#005da7] font-heading font-bold text-base rounded-full ambient-shadow hover:bg-[#eef4ff] transition-all border-2 border-[#005da7] flex items-center justify-center gap-2 cursor-pointer"
             >
-              <span className="material-symbols-outlined fill text-[#fdd73b]">auto_awesome</span>
-              <span>Try Demo (Rahul)</span>
+              <span className="material-symbols-outlined fill text-[#005da7]">login</span>
+              <span>Student Sign In</span>
             </button>
           </div>
 
-          {/* Secondary Portals */}
+          {/* Secondary Portals (Protected Role Logins) */}
           <div className="mt-8 flex flex-wrap items-center justify-center lg:justify-start gap-4 text-sm text-[#414751]">
             <span className="w-6 h-[1px] bg-[#c1c7d3] hidden sm:inline-block" />
             <button
@@ -76,10 +76,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 soundService.playTapSound();
                 onParentLogin();
               }}
-              className="font-semibold text-[#414751] hover:text-[#005da7] transition-colors flex items-center gap-1.5"
+              className="font-semibold text-[#414751] hover:text-[#005da7] transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[18px]">family_restroom</span>
-              <span>Parent View</span>
+              <span>Parent Login</span>
             </button>
             <span className="text-[#c1c7d3]">•</span>
             <button
@@ -87,10 +87,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 soundService.playTapSound();
                 onTeacherLogin();
               }}
-              className="font-semibold text-[#414751] hover:text-[#005da7] transition-colors flex items-center gap-1.5"
+              className="font-semibold text-[#414751] hover:text-[#005da7] transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[18px]">school</span>
-              <span>Teacher View</span>
+              <span>Class Teacher Login</span>
             </button>
             <span className="w-6 h-[1px] bg-[#c1c7d3] hidden sm:inline-block" />
           </div>

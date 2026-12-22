@@ -1,0 +1,222 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core identity & validation helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isBootstrappedTeacher() {
+      return isVerified() && request.auth.token.email == 'firdhouse.j0406@gmail.com';
+    }
+
+    function isTeacher() {
+      return isBootstrappedTeacher() || (
+        isVerified() && exists(/databases/$(database)/documents/teachers/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isNonNegNumber(val, maxVal) {
+      return (val is int || val is float) && val >= 0 && val <= maxVal;
+    }
+
+    function isValidStudentProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'studentId', 'name', 'grade', 'language',
+          'activeSubject', 'activeSkillId', 'creditPoints',
+          'completedActivitiesCount', 'completedLessonsCount',
+          'studyTimeSeconds', 'quizAttemptsCount', 'quizCorrectCount',
+          'currentStreak', 'bestStreak', 'totalPuzzlesSolved',
+          'masteredSkillCount', 'lastActiveDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'studentId', 'name', 'grade', 'language',
+          'activeSubject', 'activeSkillId', 'creditPoints',
+          'completedActivitiesCount', 'completedLessonsCount',
+          'studyTimeSeconds', 'quizAttemptsCount', 'quizCorrectCount',
+          'currentStreak', 'bestStreak', 'totalPuzzlesSolved',
+          'masteredSkillCount', 'lastActiveDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.studentId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.grade in ['Class 3', 'Class 4', 'Class 5']
+        && data.language in ['English', 'Hindi']
+        && data.activeSubject in ['MATH', 'ENGLISH']
+        && isValidId(data.activeSkillId) && data.activeSkillId.size() <= 64
+        && isNonNegNumber(data.creditPoints, 10000000)
+        && isNonNegNumber(data.completedActivitiesCount, 1000000)
+        && isNonNegNumber(data.completedLessonsCount, 100000)
+        && isNonNegNumber(data.studyTimeSeconds, 100000000)
+        && isNonNegNumber(data.quizAttemptsCount, 1000000)
+        && isNonNegNumber(data.quizCorrectCount, 1000000)
+        && isNonNegNumber(data.currentStreak, 10000)
+        && isNonNegNumber(data.bestStreak, 10000)
+        && isNonNegNumber(data.totalPuzzlesSolved, 1000000)
+        && isNonNegNumber(data.masteredSkillCount, 1000)
+        && data.lastActiveDate is string && data.lastActiveDate.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyActivity(data) {
+      return data.keys().hasAll([
+          'ownerId', 'studentId', 'studentName', 'eventType',
+          'subject', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'studentId', 'studentName', 'eventType',
+          'subject', 'skillId', 'summary', 'durationSeconds',
+          'isCorrect', 'creditsAwarded', 'currentStreak', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && data.eventType in [
+          'LESSON_STARTED', 'LESSON_COMPLETED', 'PRACTICE_CORRECT',
+          'PRACTICE_INCORRECT', 'DIAGNOSTIC_COMPLETED', 'QUIZ_ATTEMPT',
+          'PUZZLE_SOLVED', 'PUZZLE_ATTEMPTED', 'SKILL_MASTERED',
+          'SUBJECT_SWITCHED', 'STUDY_SESSION_TIME', 'STREAK_UPDATED'
+        ]
+        && data.subject in ['MATH', 'ENGLISH']
+        && isValidOptionalString(data, 'skillId', 64)
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && (!('durationSeconds' in data) || isNonNegNumber(data.durationSeconds, 86400))
+        && (!('isCorrect' in data) || data.isCorrect is bool)
+        && (!('creditsAwarded' in data) || isNonNegNumber(data.creditsAwarded, 10000))
+        && (!('currentStreak' in data) || isNonNegNumber(data.currentStreak, 10000))
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidQuizAttempt(data) {
+      return data.keys().hasAll([
+          'ownerId', 'studentId', 'studentName', 'skillId', 'attemptType',
+          'questionPrompt', 'selectedAnswer', 'correctAnswer',
+          'isCorrect', 'scoreChange', 'creditsAwarded', 'timeSpentMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'studentId', 'studentName', 'skillId', 'attemptType',
+          'questionPrompt', 'selectedAnswer', 'correctAnswer',
+          'isCorrect', 'scoreChange', 'creditsAwarded', 'timeSpentMs', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && isValidId(data.skillId) && data.skillId.size() <= 64
+        && data.attemptType in ['PRACTICE', 'REASSESSMENT', 'REVISION', 'DIAGNOSTIC', 'PUZZLE']
+        && data.questionPrompt is string && data.questionPrompt.size() <= 400
+        && data.selectedAnswer is string && data.selectedAnswer.size() <= 160
+        && data.correctAnswer is string && data.correctAnswer.size() <= 160
+        && data.isCorrect is bool
+        && (data.scoreChange is int || data.scoreChange is float) && data.scoreChange >= -100 && data.scoreChange <= 100
+        && isNonNegNumber(data.creditsAwarded, 10000)
+        && isNonNegNumber(data.timeSpentMs, 3600000)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidAuthorizedTeacher(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'addedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isValidId(data.addedBy)
+        && data.addedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    // Student progress profiles (no email/PII stored here)
+    match /students/{studentUid} {
+      allow get: if isValidId(studentUid) && (isOwner(studentUid) || isTeacher());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isTeacher());
+      allow create: if isValidId(studentUid)
+        && isVerified()
+        && studentUid == request.auth.uid
+        && isValidStudentProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(studentUid)
+        && isVerified()
+        && studentUid == request.auth.uid
+        && isValidStudentProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentId', 'name', 'grade', 'language', 'activeSubject', 'activeSkillId',
+          'creditPoints', 'completedActivitiesCount', 'completedLessonsCount',
+          'studyTimeSeconds', 'quizAttemptsCount', 'quizCorrectCount',
+          'currentStreak', 'bestStreak', 'totalPuzzlesSolved',
+          'masteredSkillCount', 'lastActiveDate', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Immutable study activity records
+    match /studyActivities/{activityId} {
+      allow get: if isValidId(activityId) && isSignedIn() && (existing().ownerId == request.auth.uid || isTeacher());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isTeacher());
+      allow create: if isValidId(activityId)
+        && isVerified()
+        && isValidStudyActivity(incoming());
+      allow update, delete: if false;
+    }
+
+    // Immutable quiz & practice attempt records
+    match /quizAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isSignedIn() && (existing().ownerId == request.auth.uid || isTeacher());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isTeacher());
+      allow create: if isValidId(attemptId)
+        && isVerified()
+        && isValidQuizAttempt(incoming());
+      allow update, delete: if false;
+    }
+
+    // Authorized Class Teacher allowlist
+    match /teachers/{teacherUid} {
+      allow get: if isValidId(teacherUid) && (isOwner(teacherUid) || isTeacher());
+      allow list: if isTeacher();
+      allow create: if isValidId(teacherUid)
+        && isBootstrappedTeacher()
+        && isValidAuthorizedTeacher(incoming())
+        && incoming().uid == teacherUid;
+      allow delete: if isValidId(teacherUid) && isBootstrappedTeacher();
+      allow update: if false;
+    }
+  }
+}

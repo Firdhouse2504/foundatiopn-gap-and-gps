@@ -1,6 +1,7 @@
 import { Student, StudentSkill, SkillStatus, SubjectType } from '../types';
 import { INITIAL_DEMO_STUDENT, FOUNDATIONAL_SKILLS, MATH_SKILLS, ENGLISH_SKILLS } from '../data/skillsData';
 import { apiService } from './apiService';
+import { firestoreService } from './firestoreService';
 
 const STORAGE_KEY = 'learning_gps_student_data_v3';
 
@@ -30,14 +31,12 @@ class StorageService {
             };
           }
         });
-        apiService.syncStudent(parsed);
         return parsed;
       }
     } catch {
       // Fallback
     }
-    this.saveStudent(INITIAL_DEMO_STUDENT);
-    return INITIAL_DEMO_STUDENT;
+    return JSON.parse(JSON.stringify(INITIAL_DEMO_STUDENT)) as Student;
   }
 
   public saveStudent(student: Student) {
@@ -105,6 +104,13 @@ class StorageService {
       eventType: 'STUDENT_ONBOARDING_CREATED',
       details: { grade, language },
     });
+    void firestoreService.syncStudentProfile(newStudent);
+    void firestoreService.logStudyActivity({
+      student: newStudent,
+      eventType: 'LESSON_STARTED',
+      skillId: newStudent.activeSkillId,
+      summary: `Registered ${newStudent.name} (${newStudent.grade})`,
+    });
     return newStudent;
   }
 
@@ -127,6 +133,13 @@ class StorageService {
       studentName: updated.name,
       eventType: 'SUBJECT_SWITCHED',
       details: { activeSubject: newSubject, activeSkillId: updated.activeSkillId },
+    });
+    void firestoreService.syncStudentProfile(updated);
+    void firestoreService.logStudyActivity({
+      student: updated,
+      eventType: 'SUBJECT_SWITCHED',
+      skillId: updated.activeSkillId,
+      summary: `Switched subject to ${newSubject === 'ENGLISH' ? 'English Grammar' : 'Math'}`,
     });
     return updated;
   }
@@ -235,7 +248,14 @@ class StorageService {
         activeSubject: updated.activeSubject,
       },
     });
-
+    void firestoreService.syncStudentProfile(updated);
+    void firestoreService.logStudyActivity({
+      student: updated,
+      eventType: 'DIAGNOSTIC_COMPLETED',
+      skillId: updated.activeSkillId,
+      summary: `Completed ${updated.activeSubject === 'ENGLISH' ? 'English' : 'Math'} diagnostic (+${bonusCredits} credits)`,
+      creditsAwarded: bonusCredits,
+    });
     return updated;
   }
 
@@ -243,7 +263,14 @@ class StorageService {
     student: Student,
     skillId: string,
     isCorrect: boolean,
-    attemptType: 'PRACTICE' | 'REASSESSMENT' | 'REVISION'
+    attemptType: 'PRACTICE' | 'REASSESSMENT' | 'REVISION',
+    meta?: {
+      questionId?: string;
+      questionPrompt?: string;
+      selectedAnswer?: string | number;
+      correctAnswer?: string | number;
+      timeSpentMs?: number;
+    }
   ): { updatedStudent: Student; masteryAchieved: boolean; statusChanged: boolean; creditsAwarded: number } {
     const updated = JSON.parse(JSON.stringify(student)) as Student;
     if (typeof updated.creditPoints !== 'number') {
@@ -319,17 +346,45 @@ class StorageService {
     this.saveStudent(updated);
 
     // Asynchronously dispatch attempt data to backend
+    const attemptPrompt = meta?.questionPrompt || `Practice problem for ${skillId}`;
+    const selAnswer = meta?.selectedAnswer ?? (isCorrect ? 'Correct' : 'Incorrect');
+    const corrAnswer = meta?.correctAnswer ?? 'Correct';
+
     apiService.recordAttempt({
       studentId: updated.id,
       studentName: updated.name,
       skillId,
       attemptType,
-      questionPrompt: `Practice problem for ${skillId}`,
-      selectedAnswer: isCorrect ? 'Correct' : 'Incorrect',
-      correctAnswer: 'Correct',
+      questionId: meta?.questionId,
+      questionPrompt: attemptPrompt,
+      selectedAnswer: selAnswer,
+      correctAnswer: corrAnswer,
       isCorrect,
       scoreChange: scoreDelta,
       creditsAwarded,
+      timeSpentMs: meta?.timeSpentMs,
+    });
+
+    void firestoreService.logQuizAttempt({
+      student: updated,
+      skillId,
+      attemptType,
+      questionPrompt: attemptPrompt,
+      selectedAnswer: selAnswer,
+      correctAnswer: corrAnswer,
+      isCorrect,
+      scoreChange: scoreDelta,
+      creditsAwarded,
+      timeSpentMs: meta?.timeSpentMs,
+    });
+    void firestoreService.logStudyActivity({
+      student: updated,
+      eventType: isCorrect ? 'PRACTICE_CORRECT' : 'PRACTICE_INCORRECT',
+      skillId,
+      summary: `${attemptType} on ${skillId}: ${isCorrect ? 'Correct' : 'Needs retry'}`,
+      isCorrect,
+      creditsAwarded,
+      durationSeconds: meta?.timeSpentMs ? Math.round(meta.timeSpentMs / 1000) : undefined,
     });
 
     return { updatedStudent: updated, masteryAchieved, statusChanged, creditsAwarded };
@@ -381,6 +436,14 @@ class StorageService {
     updated.creditPoints += 100;
 
     this.saveStudent(updated);
+    void firestoreService.syncStudentProfile(updated, { completedLessonsDelta: 1 });
+    void firestoreService.logStudyActivity({
+      student: updated,
+      eventType: 'SKILL_MASTERED',
+      skillId: currentSkillId,
+      summary: `Mastered ${currentSkillId} (+100 bonus credits)`,
+      creditsAwarded: 100,
+    });
     return updated;
   }
 

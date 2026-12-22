@@ -8,6 +8,11 @@ import {
 import { soundService } from '../services/soundService';
 import { storageService } from '../services/storageService';
 import { CreditRewardToast } from '../components/CreditRewardToast';
+import { puzzleStreakService } from '../services/puzzleStreakService';
+import { DailyPuzzleStreakTracker } from '../components/DailyPuzzleStreakTracker';
+import { MathPuzzleStreakData } from '../types';
+import { apiService } from '../services/apiService';
+import { firestoreService } from '../services/firestoreService';
 
 interface MathPuzzlesViewProps {
   student: Student;
@@ -29,6 +34,22 @@ export const MathPuzzlesView: React.FC<MathPuzzlesViewProps> = ({
   const [solvedPuzzleIds, setSolvedPuzzleIds] = useState<Set<string>>(new Set());
   const [scratchpadOpen, setScratchpadOpen] = useState<boolean>(false);
   const [scratchNotes, setScratchNotes] = useState<string>('');
+
+  // Daily Streak state
+  const [streakData, setStreakData] = useState<MathPuzzleStreakData>(() =>
+    puzzleStreakService.getStreakData(student.id)
+  );
+  const [streakCelebration, setStreakCelebration] = useState<{
+    show: boolean;
+    streakCount: number;
+    milestoneAchieved: number | null;
+    bonusCredits: number;
+  } | null>(null);
+
+  // Sync streak data if student changes
+  useEffect(() => {
+    setStreakData(puzzleStreakService.getStreakData(student.id));
+  }, [student.id]);
 
   // Filtered puzzle list
   const filteredPuzzles = selectedLevel === 'ALL'
@@ -81,20 +102,120 @@ export const MathPuzzlesView: React.FC<MathPuzzlesViewProps> = ({
       nextSolved.add(activePuzzle.id);
       setSolvedPuzzleIds(nextSolved);
 
-      // Award credits to student
-      const updated = storageService.addCreditPoints(student, activePuzzle.rewardPoints);
-      onStudentUpdated(updated);
-      setRewardToast({ show: true, points: activePuzzle.rewardPoints });
+      // Record daily streak progress
+      const streakResult = puzzleStreakService.recordPuzzleSolved(activePuzzle.id, student.id);
+      setStreakData(streakResult.streakData);
 
-      // Voice praise
-      soundService.speak({
-        text: `Brilliant! You solved the ${activePuzzle.title}! You earned ${activePuzzle.rewardPoints} credit points!`,
-        lang: 'English',
-        voiceProfile: activePuzzle.characterVoice || 'wizard',
+      // Total credits to award: Base puzzle points + any streak milestone bonus
+      const totalRewardCredits = activePuzzle.rewardPoints + streakResult.milestoneRewardCredits;
+      const updated = storageService.addCreditPoints(student, totalRewardCredits);
+      onStudentUpdated(updated);
+      setRewardToast({ show: true, points: totalRewardCredits });
+
+      // Log real solved puzzle event & Cloud Firestore records
+      void firestoreService.logQuizAttempt({
+        student: updated,
+        skillId: activePuzzle.id,
+        attemptType: 'PUZZLE',
+        questionPrompt: activePuzzle.title,
+        selectedAnswer: selectedAnswer,
+        correctAnswer: activePuzzle.correctAnswer,
+        isCorrect: true,
+        scoreChange: totalRewardCredits,
+        creditsAwarded: totalRewardCredits,
+        timeSpentMs: 0,
       });
+      void firestoreService.syncStudentProfile(updated, {
+        currentStreak: streakResult.streakData.currentStreak,
+        bestStreak: streakResult.streakData.bestStreak,
+        totalPuzzlesSolved: streakResult.streakData.totalPuzzlesSolved,
+      });
+      void firestoreService.logStudyActivity({
+        student: updated,
+        eventType: 'PUZZLE_SOLVED',
+        skillId: activePuzzle.id,
+        summary: `Solved ${activePuzzle.level} puzzle: ${activePuzzle.title}`,
+        isCorrect: true,
+        creditsAwarded: totalRewardCredits,
+        currentStreak: streakResult.streakData.currentStreak,
+      });
+      void apiService.logEvent({
+        studentId: student.id,
+        studentName: student.name,
+        eventType: 'MATH_PUZZLE_SOLVED',
+        skillId: activePuzzle.id,
+        details: {
+          title: activePuzzle.title,
+          level: activePuzzle.level,
+          creditsAwarded: totalRewardCredits,
+          streak: streakResult.streakData.currentStreak,
+        },
+      });
+
+      // If streak was extended or milestone reached, fire fanfare and celebration banner
+      if (streakResult.streakIncremented) {
+        soundService.playCelebrationFanfare();
+        setStreakCelebration({
+          show: true,
+          streakCount: streakResult.newStreakCount,
+          milestoneAchieved: streakResult.milestoneAchieved,
+          bonusCredits: streakResult.milestoneRewardCredits,
+        });
+
+        const celebrationMessage = streakResult.milestoneAchieved
+          ? `Incredible! You unlocked the ${streakResult.milestoneAchieved}-day streak milestone and earned ${streakResult.milestoneRewardCredits} bonus credits!`
+          : `Awesome! You solved the puzzle and extended your daily streak to ${streakResult.newStreakCount} days!`;
+
+        soundService.speak({
+          text: celebrationMessage,
+          lang: 'English',
+          voiceProfile: activePuzzle.characterVoice || 'wizard',
+        });
+      } else {
+        // Standard voice praise for same-day repeat solves
+        soundService.speak({
+          text: `Brilliant! You solved the ${activePuzzle.title}! You earned ${activePuzzle.rewardPoints} credit points!`,
+          lang: 'English',
+          voiceProfile: activePuzzle.characterVoice || 'wizard',
+        });
+      }
     } else {
       soundService.playTryAgainSound();
       setFeedbackState('incorrect');
+      // Log incorrect puzzle attempt to Cloud Firestore & backend
+      void firestoreService.logQuizAttempt({
+        student,
+        skillId: activePuzzle.id,
+        attemptType: 'PUZZLE',
+        questionPrompt: activePuzzle.title,
+        selectedAnswer: selectedAnswer,
+        correctAnswer: activePuzzle.correctAnswer,
+        isCorrect: false,
+        scoreChange: 0,
+        creditsAwarded: 0,
+        timeSpentMs: 0,
+      });
+      void firestoreService.logStudyActivity({
+        student,
+        eventType: 'PUZZLE_ATTEMPTED',
+        skillId: activePuzzle.id,
+        summary: `Attempted puzzle: ${activePuzzle.title}`,
+        isCorrect: false,
+        currentStreak: streakData.currentStreak,
+      });
+      void apiService.logEvent({
+        studentId: student.id,
+        studentName: student.name,
+        eventType: 'MATH_PUZZLE_ATTEMPTED',
+        skillId: activePuzzle.id,
+        details: {
+          title: activePuzzle.title,
+          level: activePuzzle.level,
+          submittedAnswer: selectedAnswer,
+          isCorrect: false,
+          streak: streakData.currentStreak,
+        },
+      });
       // Automatically reveal first clue if none revealed yet
       if (revealedClueCount === 0) {
         setRevealedClueCount(1);
@@ -234,6 +355,15 @@ export const MathPuzzlesView: React.FC<MathPuzzlesViewProps> = ({
           />
         </div>
       )}
+
+      {/* ========================================================================= */}
+      {/* DAILY PUZZLE STREAK TRACKER (Consecutive Days, Flame Aura, 7-Day Calendar) */}
+      {/* ========================================================================= */}
+      <DailyPuzzleStreakTracker
+        streakData={streakData}
+        celebrationData={streakCelebration}
+        onDismissCelebration={() => setStreakCelebration(null)}
+      />
 
       {/* ========================================================================= */}
       {/* TIER LEVEL SELECTOR BAR (Basic -> Intermediate -> Advance -> Master) */}

@@ -1,13 +1,12 @@
 import React from 'react';
 import { Student } from '../types';
 import { soundService } from '../services/soundService';
+import { FirestoreSyncCard } from '../components/FirestoreSyncCard';
 
 interface ProfileViewProps {
   student: Student;
   onResetDemo: () => void;
   onLogout: () => void;
-  onSwitchToParent: () => void;
-  onSwitchToTeacher: () => void;
   onToggleLanguage: (lang: 'English' | 'Hindi') => void;
 }
 
@@ -15,8 +14,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   student,
   onResetDemo,
   onLogout,
-  onSwitchToParent,
-  onSwitchToTeacher,
   onToggleLanguage,
 }) => {
   return (
@@ -40,26 +37,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {student.grade}
             </span>
           </div>
-          <p className="text-sm text-slate-600 mb-4 font-medium">
+          <p className="text-sm text-slate-600 mb-2 font-medium">
             Language: <span className="font-bold text-blue-600">{student.language}</span>
           </p>
-
-          <div className="flex flex-wrap gap-2 justify-center sm:justify-start">
-            <button
-              onClick={onSwitchToParent}
-              className="px-4 py-2 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold rounded-xl border border-blue-200 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <span className="material-symbols-outlined text-[16px]">family_restroom</span>
-              <span>Open Parent View</span>
-            </button>
-            <button
-              onClick={onSwitchToTeacher}
-              className="px-4 py-2 bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <span className="material-symbols-outlined text-[16px]">school</span>
-              <span>Teacher View</span>
-            </button>
-          </div>
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 text-blue-800 text-xs font-bold rounded-xl border border-blue-200">
+            <span className="material-symbols-outlined text-[15px]">verified_user</span>
+            <span>Role: Student (Protected Dashboard)</span>
+          </span>
         </div>
       </div>
 
@@ -180,6 +164,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Cloud Firestore Sync Status */}
+      <FirestoreSyncCard student={student} />
 
       {/* Demo Controls & Account Action */}
       <div className="bg-white rounded-3xl p-6 sm:p-7 border border-slate-200 shadow-sm space-y-3">

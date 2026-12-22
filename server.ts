@@ -1,6 +1,25 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import {
+  authStore,
+  AccountRole,
+  SafeUser,
+  normalizeEmail,
+  verifyPassword,
+  safeEqualString,
+} from './server/authStore';
+import {
+  loginActivityStore,
+  pushLoginRecordToWebhook,
+  LOGIN_SHEET_HEADERS,
+  toSheetRow,
+  quoteSheetName,
+  isValidAppsScriptWebhookUrl,
+  buildAppsScriptTemplate,
+  sanitizeSheetCell,
+} from './server/loginActivityStore';
 
 interface TelemetryEvent {
   id: string;
@@ -42,114 +61,896 @@ interface StudentStateRecord {
   updatedAt: string;
 }
 
-// In-Memory Database Store for Collected Data
-const collectedEvents: TelemetryEvent[] = [
-  {
-    id: 'evt-init-1',
-    studentId: 'stud-1',
-    studentName: 'Aarav Kumar',
-    eventType: 'SESSION_START',
-    skillId: 'place-val',
-    details: { platform: 'web', browser: 'Chrome', viewport: 'desktop' },
-    timestamp: new Date(Date.now() - 3600000).toISOString(),
-  },
-  {
-    id: 'evt-init-2',
-    studentId: 'stud-1',
-    studentName: 'Aarav Kumar',
-    eventType: 'DIAGNOSTIC_COMPLETED',
-    skillId: 'place-val',
-    details: { identifiedGap: 'place-val', gapScore: 35 },
-    timestamp: new Date(Date.now() - 3000000).toISOString(),
-  },
-];
+// Persistent Store for Collected Learning Data (Starts empty — no sample data)
+const APP_DATA_DIR = path.resolve(process.cwd(), 'data');
+const APP_DATA_FILE = path.join(APP_DATA_DIR, 'app_data.json');
 
-const collectedAttempts: QuestionAttemptRecord[] = [
-  {
-    id: 'att-init-1',
-    studentId: 'stud-1',
-    studentName: 'Aarav Kumar',
-    skillId: 'num-rec',
-    attemptType: 'DIAGNOSTIC',
-    questionPrompt: 'Which number is 47?',
-    selectedAnswer: 47,
-    correctAnswer: 47,
-    isCorrect: true,
-    scoreChange: 15,
-    creditsAwarded: 15,
-    timeSpentMs: 4200,
-    timestamp: new Date(Date.now() - 3200000).toISOString(),
-  },
-  {
-    id: 'att-init-2',
-    studentId: 'stud-1',
-    studentName: 'Aarav Kumar',
-    skillId: 'place-val',
-    attemptType: 'PRACTICE',
-    questionPrompt: 'In the number 53, what is the value of 5?',
-    selectedAnswer: 5,
-    correctAnswer: 50,
-    isCorrect: false,
-    scoreChange: -10,
-    creditsAwarded: 0,
-    timeSpentMs: 8100,
-    timestamp: new Date(Date.now() - 1800000).toISOString(),
-  },
-  {
-    id: 'att-init-3',
-    studentId: 'stud-1',
-    studentName: 'Aarav Kumar',
-    skillId: 'place-val',
-    attemptType: 'PRACTICE',
-    questionPrompt: 'How many tens are in 40?',
-    selectedAnswer: 4,
-    correctAnswer: 4,
-    isCorrect: true,
-    scoreChange: 15,
-    creditsAwarded: 10,
-    timeSpentMs: 3900,
-    timestamp: new Date(Date.now() - 900000).toISOString(),
-  },
-];
+interface AppDataSchema {
+  events: TelemetryEvent[];
+  attempts: QuestionAttemptRecord[];
+  students: Record<string, StudentStateRecord>;
+}
 
-const studentRecords: Record<string, StudentStateRecord> = {
-  'stud-1': {
-    id: 'stud-1',
-    name: 'Aarav Kumar',
-    grade: 'Class 5',
-    language: 'EN',
-    activeSkillId: 'place-val',
-    creditPoints: 130,
-    completedActivitiesCount: 7,
-    skills: {
-      'place-val': { status: 'LEARNING', masteryScore: 50 },
-      'num-rec': { status: 'MASTERED', masteryScore: 85 },
-      'counting': { status: 'MASTERED', masteryScore: 85 },
-      'num-comp': { status: 'MASTERED', masteryScore: 85 },
-    },
-    lastActive: 'Just now',
-    updatedAt: new Date().toISOString(),
-  },
-};
+function loadAppData(): AppDataSchema {
+  try {
+    if (!fs.existsSync(APP_DATA_DIR)) {
+      fs.mkdirSync(APP_DATA_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(APP_DATA_FILE)) {
+      return { events: [], attempts: [], students: {} };
+    }
+    const parsed = JSON.parse(fs.readFileSync(APP_DATA_FILE, 'utf-8'));
+    return {
+      events: Array.isArray(parsed.events) ? parsed.events : [],
+      attempts: Array.isArray(parsed.attempts) ? parsed.attempts : [],
+      students: parsed.students && typeof parsed.students === 'object' ? parsed.students : {},
+    };
+  } catch {
+    return { events: [], attempts: [], students: {} };
+  }
+}
+
+const initialAppData = loadAppData();
+const collectedEvents: TelemetryEvent[] = initialAppData.events;
+const collectedAttempts: QuestionAttemptRecord[] = initialAppData.attempts;
+const studentRecords: Record<string, StudentStateRecord> = initialAppData.students;
+
+function persistAppData() {
+  try {
+    if (!fs.existsSync(APP_DATA_DIR)) {
+      fs.mkdirSync(APP_DATA_DIR, { recursive: true });
+    }
+    const tmp = `${APP_DATA_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify(
+        { events: collectedEvents, attempts: collectedAttempts, students: studentRecords },
+        null,
+        2
+      ),
+      { encoding: 'utf-8', mode: 0o600 }
+    );
+    fs.renameSync(tmp, APP_DATA_FILE);
+  } catch {
+    // Non-fatal persistence error
+  }
+}
+
+const SESSION_COOKIE_NAME = 'gps_session';
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  cookieHeader.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx === -1) return;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  });
+  return out;
+}
+
+function getSessionTokenFromReq(req: Request): string | null {
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[SESSION_COOKIE_NAME] || null;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || proto.includes('https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const maxAge = 24 * 60 * 60; // 24 hours
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Max-Age=${maxAge}; Secure; SameSite=None; Partitioned`
+    );
+  } else {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Max-Age=${maxAge}; SameSite=Lax`
+    );
+  }
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Max-Age=0; Secure; SameSite=None; Partitioned`
+    );
+  } else {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax`
+    );
+  }
+}
+
+function verifyCsrf(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with'] === 'LearningGPS') return true;
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host;
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+      if (expectedHost && originHost === expectedHost) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+interface AuthedRequest extends Request {
+  authUser?: SafeUser;
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!verifyCsrf(req)) {
+    return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+  }
+  const token = getSessionTokenFromReq(req);
+  const verified = authStore.verifySessionToken(token);
+  if (!verified) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+  req.authUser = verified.user;
+  next();
+}
+
+function requireRole(...allowedRoles: AccountRole[]) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    requireAuth(req, res, () => {
+      if (!req.authUser || !allowedRoles.includes(req.authUser.role)) {
+        return res.status(403).json({
+          error: `Access denied. This resource requires role: ${allowedRoles.join(' or ')}.`,
+          assignedRole: req.authUser?.role,
+        });
+      }
+      next();
+    });
+  };
+}
+
+function getDashboardRouteForRole(role: AccountRole): string {
+  if (role === 'TEACHER') return '/teacher';
+  if (role === 'PARENT') return '/parent';
+  return '/student';
+}
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
+  app.set('trust proxy', 1);
 
   // Middlewares
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
 
-  // CORS headers for local/dev tools if needed
+  // Never emit wildcard CORS on any authenticated API endpoint
   app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
-    if (req.method === 'OPTIONS') {
-      return res.sendStatus(200);
+    if (req.path === '/api/health') {
+      res.header('Access-Control-Allow-Origin', '*');
+      res.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
     }
     next();
   });
+
+  // ==========================================
+  // ROLE-BASED AUTHENTICATION & RBAC APIs
+  // ==========================================
+
+  // Setup status: lets Login screen show one-time first-run Teacher claim ONLY when no Teacher exists yet
+  app.get('/api/auth/setup-status', (_req: Request, res: Response) => {
+    return res.json({
+      needsTeacherBootstrap: !authStore.hasActiveTeacher(),
+      inviteCodesConfigured: {
+        teacher: Boolean(process.env.TEACHER_INVITE_CODE),
+        parent: Boolean(process.env.PARENT_INVITE_CODE),
+      },
+      requiresSetupCode: Boolean(process.env.ADMIN_SETUP_CODE),
+    });
+  });
+
+  // One-time atomic first-run Teacher setup (permanently locks once an active Teacher exists)
+  app.post('/api/auth/bootstrap-teacher', (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+    if (authStore.hasActiveTeacher()) {
+      return res.status(403).json({
+        error: 'An authorized Class Teacher account already exists. Ask a Class Teacher to approve your account or provide a teacher invite code.',
+      });
+    }
+
+    const envSetupCode = process.env.ADMIN_SETUP_CODE;
+    if (envSetupCode) {
+      const provided = String(req.body?.setupCode || '');
+      if (!safeEqualString(provided, envSetupCode)) {
+        return res.status(403).json({ error: 'Invalid setup code.' });
+      }
+    }
+
+    const result = authStore.createUser({
+      name: req.body?.name,
+      email: req.body?.email,
+      password: req.body?.password,
+      role: 'TEACHER', // Server-assigned role
+      status: 'ACTIVE',
+      language: req.body?.language === 'Hindi' ? 'Hindi' : 'English',
+      approvedBy: 'INITIAL_BOOTSTRAP',
+    });
+
+    if (result.error || !result.user) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Could not create teacher account.' });
+    }
+
+    const stored = authStore.getUserById(result.user.id)!;
+    const session = authStore.createSession(stored);
+    setSessionCookie(req, res, session.token);
+
+    return res.status(201).json({
+      success: true,
+      user: result.user,
+      redirectTo: getDashboardRouteForRole(result.user.role),
+    });
+  });
+
+  // Registration endpoint: Students active immediately; Parents & Teachers require invite code or Teacher approval
+  app.post('/api/auth/register', (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+
+    const requestedRole = String(req.body?.role || 'STUDENT').toUpperCase();
+    if (requestedRole !== 'STUDENT' && requestedRole !== 'PARENT' && requestedRole !== 'TEACHER') {
+      return res.status(400).json({ error: 'Invalid role selected.' });
+    }
+
+    const role = requestedRole as AccountRole;
+    const gradeRaw = req.body?.grade;
+    const grade =
+      gradeRaw === 'Class 3' || gradeRaw === 'Class 4' || gradeRaw === 'Class 5'
+        ? gradeRaw
+        : 'Class 5';
+    const language = req.body?.language === 'Hindi' ? 'Hindi' : 'English';
+
+    // Determine account status strictly on the server (never trust client status flags!)
+    let status: 'ACTIVE' | 'PENDING' = 'ACTIVE';
+    let approvedBy: string | undefined;
+
+    if (role === 'TEACHER') {
+      const envCode = process.env.TEACHER_INVITE_CODE;
+      const providedCode = String(req.body?.inviteCode || '').trim();
+      if (envCode && providedCode && safeEqualString(providedCode, envCode)) {
+        status = 'ACTIVE';
+        approvedBy = 'TEACHER_INVITE_CODE';
+      } else {
+        status = 'PENDING';
+      }
+    } else if (role === 'PARENT') {
+      const envCode = process.env.PARENT_INVITE_CODE;
+      const providedCode = String(req.body?.inviteCode || '').trim();
+      if (envCode && providedCode && safeEqualString(providedCode, envCode)) {
+        status = 'ACTIVE';
+        approvedBy = 'PARENT_INVITE_CODE';
+      } else {
+        status = 'PENDING';
+      }
+    }
+
+    // Optional student email for Parent registration linking
+    const linkedStudentIds: string[] = [];
+    if (role === 'PARENT' && req.body?.studentEmail) {
+      const targetStudent = authStore.getUserByEmail(String(req.body.studentEmail));
+      if (targetStudent && targetStudent.role === 'STUDENT') {
+        linkedStudentIds.push(targetStudent.id);
+      }
+    }
+
+    const result = authStore.createUser({
+      name: req.body?.name,
+      email: req.body?.email,
+      password: req.body?.password,
+      role,
+      status,
+      grade: role === 'STUDENT' ? grade : undefined,
+      language,
+      linkedStudentIds,
+      approvedBy,
+    });
+
+    if (result.error || !result.user) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed.' });
+    }
+
+    // Create initial StudentStateRecord for new students so backend tracks them cleanly
+    if (result.user.role === 'STUDENT') {
+      studentRecords[result.user.id] = {
+        id: result.user.id,
+        name: result.user.name,
+        grade: result.user.grade || 'Class 5',
+        language: result.user.language || 'English',
+        activeSkillId: 'num-rec',
+        creditPoints: 50,
+        completedActivitiesCount: 0,
+        skills: {},
+        lastActive: 'Just now',
+        updatedAt: new Date().toISOString(),
+      };
+      persistAppData();
+    }
+
+    if (status === 'PENDING') {
+      return res.status(202).json({
+        success: true,
+        pendingApproval: true,
+        user: result.user,
+        message:
+          role === 'TEACHER'
+            ? 'Your Class Teacher account request has been submitted. An authorized Class Teacher must approve it before you can log in.'
+            : 'Your Parent account request has been submitted. An authorized Class Teacher must approve it before you can log in.',
+      });
+    }
+
+    const stored = authStore.getUserById(result.user.id)!;
+    const session = authStore.createSession(stored);
+    setSessionCookie(req, res, session.token);
+
+    return res.status(201).json({
+      success: true,
+      pendingApproval: false,
+      user: result.user,
+      redirectTo: getDashboardRouteForRole(result.user.role),
+    });
+  });
+
+  // Strict role-verified Login endpoint
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+
+    const email = normalizeEmail(req.body?.email || '');
+    const password = String(req.body?.password || '');
+    const expectedRoleRaw = req.body?.expectedRole
+      ? String(req.body.expectedRole).toUpperCase()
+      : null;
+
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+
+    const user = authStore.getUserByEmail(email);
+    if (!user || !verifyPassword(password, user.salt, user.passwordHash)) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    // Strict role check BEFORE issuing a session
+    if (
+      expectedRoleRaw &&
+      (expectedRoleRaw === 'STUDENT' || expectedRoleRaw === 'PARENT' || expectedRoleRaw === 'TEACHER') &&
+      user.role !== expectedRoleRaw
+    ) {
+      const friendlyRole = (r: AccountRole) =>
+        r === 'TEACHER' ? 'Class Teacher' : r === 'PARENT' ? 'Parent' : 'Student';
+      return res.status(403).json({
+        error: `This account is registered as a ${friendlyRole(user.role)}. Please log in through the ${friendlyRole(user.role)} portal.`,
+        actualRole: user.role,
+      });
+    }
+
+    if (user.status === 'PENDING') {
+      return res.status(403).json({
+        error: 'Your account is pending approval by an authorized Class Teacher.',
+      });
+    }
+    if (user.status === 'REJECTED') {
+      return res.status(403).json({
+        error: 'Your account request was declined. Please contact your Class Teacher.',
+      });
+    }
+
+    // Clear any old session cookie on this browser before creating a fresh one
+    const oldToken = getSessionTokenFromReq(req);
+    if (oldToken) {
+      authStore.revokeSessionToken(oldToken);
+    }
+
+    const session = authStore.createSession(user);
+    setSessionCookie(req, res, session.token);
+
+    // Automatically record successful STUDENT logins only (never blocks or breaks login)
+    if (user.role === 'STUDENT') {
+      try {
+        const { record, isDuplicate } = loginActivityStore.recordSuccessfulStudentLogin({
+          studentId: user.id,
+          studentName: user.name,
+          grade: user.grade || 'Class 5',
+          email: user.email,
+        });
+        if (!isDuplicate) {
+          void pushLoginRecordToWebhook(record);
+        }
+      } catch (err) {
+        console.error('Login activity tracking error:', err);
+      }
+    }
+
+    const { passwordHash: _ph, salt: _s, ...safeUser } = user;
+    return res.json({
+      success: true,
+      user: safeUser,
+      redirectTo: getDashboardRouteForRole(user.role),
+    });
+  });
+
+  // Logout: revokes session in server DB so old session cookies can never be reused
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const token = getSessionTokenFromReq(req);
+    if (token) {
+      authStore.revokeSessionToken(token);
+    }
+    clearSessionCookie(req, res);
+    return res.json({ success: true, message: 'Logged out successfully.' });
+  });
+
+  // Current authenticated session check (used on login and every page refresh)
+  app.get('/api/auth/me', (req: Request, res: Response) => {
+    const token = getSessionTokenFromReq(req);
+    const verified = authStore.verifySessionToken(token);
+    if (!verified) {
+      clearSessionCookie(req, res);
+      return res.status(401).json({ authenticated: false });
+    }
+    return res.json({
+      authenticated: true,
+      user: verified.user,
+      redirectTo: getDashboardRouteForRole(verified.user.role),
+    });
+  });
+
+  // Update own non-privileged profile fields only (role & status are NEVER modifiable here)
+  app.patch('/api/auth/preferences', requireAuth, (req: AuthedRequest, res: Response) => {
+    const updated = authStore.updateStudentPreferences(req.authUser!.id, {
+      language: req.body?.language,
+      grade: req.body?.grade,
+      name: req.body?.name,
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+    if (studentRecords[updated.id]) {
+      studentRecords[updated.id].name = updated.name;
+      studentRecords[updated.id].language = updated.language || studentRecords[updated.id].language;
+      if (updated.grade) studentRecords[updated.id].grade = updated.grade;
+      studentRecords[updated.id].updatedAt = new Date().toISOString();
+      persistAppData();
+    }
+    return res.json({ success: true, user: updated });
+  });
+
+  // ==========================================
+  // AUTHORIZED CLASS TEACHER ADMIN APIs
+  // ==========================================
+
+  app.get('/api/auth/admin/users', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+    return res.json({ users: authStore.listUsers() });
+  });
+
+  app.get('/api/auth/admin/pending', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+    return res.json({ pending: authStore.listPendingUsers() });
+  });
+
+  app.post('/api/auth/admin/approve', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const userId = String(req.body?.userId || '');
+    const result = authStore.updateUserStatus(userId, 'ACTIVE', req.authUser!.email);
+    if (result.error) return res.status(404).json({ error: result.error });
+    return res.json({ success: true, user: result.user });
+  });
+
+  app.post('/api/auth/admin/reject', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const userId = String(req.body?.userId || '');
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : undefined;
+    const result = authStore.updateUserStatus(userId, 'REJECTED', req.authUser!.email, reason);
+    if (result.error) return res.status(404).json({ error: result.error });
+    return res.json({ success: true, user: result.user });
+  });
+
+  app.post('/api/auth/admin/create-user', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const roleRaw = String(req.body?.role || '').toUpperCase();
+    if (roleRaw !== 'STUDENT' && roleRaw !== 'PARENT' && roleRaw !== 'TEACHER') {
+      return res.status(400).json({ error: 'Role must be STUDENT, PARENT, or TEACHER.' });
+    }
+    const role = roleRaw as AccountRole;
+    const result = authStore.createUser({
+      name: req.body?.name,
+      email: req.body?.email,
+      password: req.body?.password,
+      role,
+      status: 'ACTIVE',
+      grade: req.body?.grade,
+      language: req.body?.language === 'Hindi' ? 'Hindi' : 'English',
+      approvedBy: req.authUser!.email,
+    });
+    if (result.error || !result.user) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Could not create user.' });
+    }
+    if (role === 'STUDENT') {
+      studentRecords[result.user.id] = {
+        id: result.user.id,
+        name: result.user.name,
+        grade: result.user.grade || 'Class 5',
+        language: result.user.language || 'English',
+        activeSkillId: 'num-rec',
+        creditPoints: 50,
+        completedActivitiesCount: 0,
+        skills: {},
+        lastActive: 'Just now',
+        updatedAt: new Date().toISOString(),
+      };
+      persistAppData();
+    }
+    return res.status(201).json({ success: true, user: result.user });
+  });
+
+  app.post('/api/auth/admin/link-parent', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const { parentId, studentEmailOrId } = req.body || {};
+    const result = authStore.linkParentToStudent(String(parentId || ''), String(studentEmailOrId || ''));
+    if (result.error) return res.status(400).json({ error: result.error });
+    return res.json({ success: true, parent: result.parent, student: result.student });
+  });
+
+  app.post('/api/auth/admin/unlink-parent', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const { parentId, studentId } = req.body || {};
+    const parent = authStore.unlinkParentFromStudent(String(parentId || ''), String(studentId || ''));
+    if (!parent) return res.status(404).json({ error: 'Parent not found.' });
+    return res.json({ success: true, parent });
+  });
+
+  // ==========================================
+  // PARENT-ONLY DATA API
+  // ==========================================
+
+  app.get('/api/parent/children', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
+    const parent = authStore.getUserById(req.authUser!.id);
+    if (!parent) return res.status(404).json({ error: 'Parent account not found.' });
+
+    const children = parent.linkedStudentIds
+      .map((studentId) => {
+        const stuUser = authStore.getUserById(studentId);
+        if (!stuUser || stuUser.role !== 'STUDENT') return null;
+        const record = studentRecords[studentId];
+        const attempts = collectedAttempts.filter((a) => a.studentId === studentId);
+        const correctCount = attempts.filter((a) => a.isCorrect).length;
+        return {
+          id: stuUser.id,
+          name: stuUser.name,
+          email: stuUser.email,
+          grade: stuUser.grade || 'Class 5',
+          language: stuUser.language || 'English',
+          record: record || null,
+          metrics: {
+            totalAttempts: attempts.length,
+            correctCount,
+            accuracyRate: attempts.length > 0 ? Math.round((correctCount / attempts.length) * 100) : 0,
+          },
+          recentAttempts: attempts.slice(0, 10),
+        };
+      })
+      .filter(Boolean);
+
+    return res.json({ children });
+  });
+
+  // Allow a Parent to link their child using the child's registered Student email
+  app.post('/api/parent/link-child', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
+    const result = authStore.linkParentToStudent(req.authUser!.id, String(req.body?.studentEmail || ''));
+    if (result.error) return res.status(404).json({ error: result.error });
+    return res.json({ success: true, parent: result.parent, student: result.student });
+  });
+
+  // ==========================================
+  // TEACHER-ONLY STUDENT LOGIN ACTIVITY & GOOGLE SHEETS APIs
+  // ==========================================
+
+  app.get('/api/teacher/login-activity', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const date = typeof req.query.date === 'string' ? req.query.date : '';
+    const limit = Number(req.query.limit) || 200;
+    const { records, stats } = loginActivityStore.listRecords({ search, date, limit });
+    return res.json({ records, stats });
+  });
+
+  app.get('/api/teacher/login-activity/config', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+    return res.json({ config: loginActivityStore.getSanitizedConfig() });
+  });
+
+  app.post('/api/teacher/login-activity/config', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+    const result = loginActivityStore.updateConfig(
+      {
+        sheetUrlOrId: req.body?.sheetUrlOrId,
+        tabName: req.body?.tabName,
+        webhookUrl: req.body?.webhookUrl,
+        webhookSecret: req.body?.webhookSecret,
+        clearWebhook: Boolean(req.body?.clearWebhook),
+        clearSheet: Boolean(req.body?.clearSheet),
+      },
+      req.authUser!.email
+    );
+    if (result.error) {
+      return res.status(400).json({ error: result.error });
+    }
+    return res.json({ success: true, config: result.config });
+  });
+
+  app.get(
+    '/api/teacher/login-activity/apps-script-template',
+    requireRole('TEACHER'),
+    (_req: AuthedRequest, res: Response) => {
+      const cfg = loginActivityStore.getSanitizedConfig();
+      return res.json({
+        tabName: cfg.tabName || 'Student Logins',
+        headers: LOGIN_SHEET_HEADERS,
+        script: buildAppsScriptTemplate(cfg.tabName || 'Student Logins'),
+      });
+    }
+  );
+
+  app.post(
+    '/api/teacher/login-activity/test-webhook',
+    requireRole('TEACHER'),
+    async (req: AuthedRequest, res: Response) => {
+      if (!verifyCsrf(req)) {
+        return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+      }
+      const raw = loginActivityStore.getRawConfig();
+      if (!raw.webhookUrl || !isValidAppsScriptWebhookUrl(raw.webhookUrl)) {
+        return res.status(400).json({
+          error: 'No valid Google Apps Script webhook URL is configured yet.',
+        });
+      }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      try {
+        const resp = await fetch(raw.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            action: 'ping',
+            secret: raw.webhookSecret || undefined,
+          }),
+        });
+        const text = await resp.text().catch(() => '');
+        let data: any = null;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch {
+          data = null;
+        }
+        if (!resp.ok || data?.ok === false) {
+          return res.status(502).json({
+            error: data?.error || `Webhook check failed (HTTP ${resp.status}). Verify deployment access and secret.`,
+          });
+        }
+        return res.json({ success: true, message: 'Google Sheets webhook connection verified.' });
+      } catch (err: any) {
+        return res.status(502).json({
+          error:
+            err?.name === 'AbortError'
+              ? 'Google Sheets webhook timed out.'
+              : err?.message || 'Could not reach Google Sheets webhook.',
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  );
+
+  app.post(
+    '/api/teacher/login-activity/sync-sheet',
+    requireRole('TEACHER'),
+    async (req: AuthedRequest, res: Response) => {
+      if (!verifyCsrf(req)) {
+        return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+      }
+      const authHeader = req.headers.authorization;
+      const bearerToken =
+        authHeader && authHeader.startsWith('Bearer ')
+          ? authHeader.slice('Bearer '.length).trim()
+          : '';
+
+      if (!bearerToken) {
+        return res.status(401).json({
+          error: 'Please sign in with Google as Class Teacher first to sync directly to Google Sheets.',
+        });
+      }
+
+      const config = loginActivityStore.getRawConfig();
+      if (!config.spreadsheetId) {
+        return res.status(400).json({
+          error: 'Please save your existing Google Sheet URL or ID first.',
+        });
+      }
+
+      const unsynced = loginActivityStore.getUnsyncedRecords();
+      if (unsynced.length === 0) {
+        return res.json({
+          success: true,
+          syncedCount: 0,
+          message: 'All student login records are already synced to Google Sheets.',
+        });
+      }
+
+      const spreadsheetId = config.spreadsheetId;
+      const tabName = config.tabName || 'Student Logins';
+
+      const sheetsFetch = async (url: string, init?: RequestInit) => {
+        const response = await fetch(url, {
+          ...init,
+          headers: {
+            Authorization: `Bearer ${bearerToken}`,
+            'Content-Type': 'application/json',
+            ...(init?.headers || {}),
+          },
+        });
+        const text = await response.text().catch(() => '');
+        let json: any = null;
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          json = null;
+        }
+        return { ok: response.ok, status: response.status, data: json };
+      };
+
+      try {
+        // 1. Inspect existing spreadsheet without modifying existing tabs
+        const meta = await sheetsFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=properties.title,sheets(properties(title))`
+        );
+        if (!meta.ok) {
+          return res.status(meta.status === 401 ? 401 : 502).json({
+            error:
+              meta.data?.error?.message ||
+              'Could not access the Google Sheet. Check the link and confirm your teacher Google account has edit access.',
+          });
+        }
+
+        const existingTitles: string[] = (meta.data?.sheets || [])
+          .map((s: any) => s?.properties?.title)
+          .filter(Boolean);
+
+        // 2. Create the target tab ONLY if it does not already exist
+        if (!existingTitles.includes(tabName)) {
+          const addRes = await sheetsFetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                requests: [
+                  {
+                    addSheet: {
+                      properties: {
+                        title: tabName,
+                        gridProperties: { rowCount: 1000, columnCount: 10, frozenRowCount: 1 },
+                      },
+                    },
+                  },
+                ],
+              }),
+            }
+          );
+          if (!addRes.ok) {
+            return res.status(502).json({
+              error: addRes.data?.error?.message || `Could not create "${tabName}" worksheet tab.`,
+            });
+          }
+        }
+
+        // 3. Write header row ONLY if row 1 is completely empty (never overwrite existing rows)
+        const headerRange = encodeURIComponent(`${quoteSheetName(tabName)}!1:1`);
+        const headerCheck = await sheetsFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${headerRange}`
+        );
+        if (
+          headerCheck.ok &&
+          (!headerCheck.data?.values || headerCheck.data.values.length === 0)
+        ) {
+          await sheetsFetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quoteSheetName(tabName)}!A1`)}?valueInputOption=RAW`,
+            {
+              method: 'PUT',
+              body: JSON.stringify({ values: [Array.from(LOGIN_SHEET_HEADERS)] }),
+            }
+          );
+        }
+
+        // 4. Append unsynced rows ONLY (never overwrites previous login rows)
+        const rows = unsynced.map(toSheetRow);
+        const appendRange = encodeURIComponent(`${quoteSheetName(tabName)}!A:A`);
+        const appendRes = await sheetsFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ values: rows }),
+          }
+        );
+
+        if (!appendRes.ok) {
+          const errMsg = appendRes.data?.error?.message || 'Failed to append rows to Google Sheets.';
+          loginActivityStore.markSyncStatus(
+            unsynced.map((r) => r.id),
+            'FAILED',
+            errMsg
+          );
+          return res.status(502).json({ error: errMsg });
+        }
+
+        loginActivityStore.markSyncStatus(
+          unsynced.map((r) => r.id),
+          'SYNCED'
+        );
+        return res.json({
+          success: true,
+          syncedCount: unsynced.length,
+          tabName,
+          spreadsheetUrl: config.spreadsheetUrl,
+          message: `Synced ${unsynced.length} student login record(s) to "${tabName}".`,
+        });
+      } catch (err: any) {
+        return res.status(502).json({
+          error: err?.message || 'Google Sheets sync failed. Student logins remain safely stored on the server.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/teacher/login-activity/export/csv',
+    requireRole('TEACHER'),
+    (_req: AuthedRequest, res: Response) => {
+      const { records } = loginActivityStore.listRecords({ limit: 1000 });
+      const escapeCsv = (val: unknown) => {
+        const clean = sanitizeSheetCell(val).replace(/"/g, '""');
+        return `"${clean}"`;
+      };
+      const lines = [
+        LOGIN_SHEET_HEADERS.map(escapeCsv).join(','),
+        ...records.map((r) =>
+          [
+            r.studentId,
+            r.studentName,
+            r.grade,
+            r.email,
+            r.loginDate,
+            r.loginTime,
+            r.status,
+          ]
+            .map(escapeCsv)
+            .join(',')
+        ),
+      ];
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="student-login-activity.csv"');
+      return res.send(lines.join('\n'));
+    }
+  );
 
   // ==========================================
   // BACKEND REST APIs FOR DATA COLLECTION
@@ -170,18 +971,18 @@ async function startServer() {
     });
   });
 
-  // 2. Telemetry Event Collection Endpoint
-  app.post('/api/telemetry/event', (req: Request, res: Response) => {
+  // 2. Telemetry Event Collection Endpoint (Authenticated)
+  app.post('/api/telemetry/event', requireAuth, (req: AuthedRequest, res: Response) => {
     try {
-      const { studentId, studentName, eventType, skillId, details } = req.body;
+      const { eventType, skillId, details } = req.body;
       if (!eventType) {
         return res.status(400).json({ error: 'Missing required field: eventType' });
       }
 
       const eventRecord: TelemetryEvent = {
         id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        studentId: studentId || 'stud-anonymous',
-        studentName: studentName || 'Learner',
+        studentId: req.authUser!.id,
+        studentName: req.authUser!.name,
         eventType,
         skillId,
         details: details || {},
@@ -189,10 +990,10 @@ async function startServer() {
       };
 
       collectedEvents.unshift(eventRecord);
-      // Keep in-memory buffer bounded to last 5000 events
       if (collectedEvents.length > 5000) {
         collectedEvents.pop();
       }
+      persistAppData();
 
       return res.status(201).json({
         success: true,
@@ -204,12 +1005,10 @@ async function startServer() {
     }
   });
 
-  // 3. Question Attempt & Learning Action Collection Endpoint
-  app.post('/api/telemetry/attempt', (req: Request, res: Response) => {
+  // 3. Question Attempt & Learning Action Collection Endpoint (Student-scoped)
+  app.post('/api/telemetry/attempt', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
     try {
       const {
-        studentId,
-        studentName,
         skillId,
         attemptType,
         questionId,
@@ -228,8 +1027,8 @@ async function startServer() {
 
       const attemptRecord: QuestionAttemptRecord = {
         id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        studentId: studentId || 'stud-1',
-        studentName: studentName || 'Learner',
+        studentId: req.authUser!.id,
+        studentName: req.authUser!.name,
         skillId,
         attemptType: attemptType || 'PRACTICE',
         questionId,
@@ -244,12 +1043,10 @@ async function startServer() {
       };
 
       collectedAttempts.unshift(attemptRecord);
-      // Keep bounded to last 5000 attempts
       if (collectedAttempts.length > 5000) {
         collectedAttempts.pop();
       }
 
-      // Also log an accompanying telemetry event
       collectedEvents.unshift({
         id: `evt-${Date.now()}-att`,
         studentId: attemptRecord.studentId,
@@ -263,6 +1060,7 @@ async function startServer() {
         },
         timestamp: attemptRecord.timestamp,
       });
+      persistAppData();
 
       return res.status(201).json({
         success: true,
@@ -274,19 +1072,21 @@ async function startServer() {
     }
   });
 
-  // 4. Student State Synchronization Endpoint
-  app.post('/api/students/sync', (req: Request, res: Response) => {
+  // 4. Student State Synchronization Endpoint (Strictly own student record only)
+  app.post('/api/students/sync', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
     try {
       const student = req.body;
-      if (!student || !student.id) {
+      if (!student || typeof student !== 'object') {
         return res.status(400).json({ error: 'Missing valid student payload' });
       }
 
-      studentRecords[student.id] = {
-        id: student.id,
-        name: student.name || 'Learner',
-        grade: student.grade || 'Class 5',
-        language: student.language || 'EN',
+      // Server always enforces the authenticated student's own ID & name (cannot spoof another user or change role)
+      const ownerId = req.authUser!.id;
+      studentRecords[ownerId] = {
+        id: ownerId,
+        name: req.authUser!.name,
+        grade: student.grade || req.authUser!.grade || 'Class 5',
+        language: student.language || req.authUser!.language || 'English',
         activeSkillId: student.activeSkillId || 'place-val',
         creditPoints: Number(student.creditPoints) || 0,
         completedActivitiesCount: Number(student.completedActivitiesCount) || 0,
@@ -294,26 +1094,37 @@ async function startServer() {
         lastActive: 'Just now',
         updatedAt: new Date().toISOString(),
       };
+      persistAppData();
 
       return res.json({
         success: true,
         message: 'Student state synchronized successfully',
-        student: studentRecords[student.id],
+        student: studentRecords[ownerId],
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Internal Server Error' });
     }
   });
 
-  // 5. Retrieve Individual Student Profile & Telemetry
-  app.get('/api/students/:id', (req: Request, res: Response) => {
-    const student = studentRecords[req.params.id];
+  // 5. Retrieve Individual Student Profile & Telemetry (Ownership & role enforced)
+  app.get('/api/students/:id', requireAuth, (req: AuthedRequest, res: Response) => {
+    const requestedId = req.params.id;
+    const caller = req.authUser!;
+
+    if (caller.role === 'STUDENT' && caller.id !== requestedId) {
+      return res.status(403).json({ error: 'Students can only access their own learning record.' });
+    }
+    if (caller.role === 'PARENT' && !caller.linkedStudentIds.includes(requestedId)) {
+      return res.status(403).json({ error: 'Parents can only access their linked child’s record.' });
+    }
+
+    const student = studentRecords[requestedId];
     if (!student) {
       return res.status(404).json({ error: 'Student not found in backend store' });
     }
 
-    const studentAttempts = collectedAttempts.filter((a) => a.studentId === req.params.id);
-    const studentEvents = collectedEvents.filter((e) => e.studentId === req.params.id);
+    const studentAttempts = collectedAttempts.filter((a) => a.studentId === requestedId);
+    const studentEvents = collectedEvents.filter((e) => e.studentId === requestedId);
 
     const totalAttempts = studentAttempts.length;
     const correctCount = studentAttempts.filter((a) => a.isCorrect).length;
@@ -331,13 +1142,12 @@ async function startServer() {
     });
   });
 
-  // 6. Aggregated Analytics & Data Collection Overview
-  app.get('/api/data/overview', (req: Request, res: Response) => {
+  // 6. Aggregated Analytics & Data Collection Overview (Class Teacher ONLY)
+  app.get('/api/data/overview', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
     const totalAttempts = collectedAttempts.length;
     const correctAttempts = collectedAttempts.filter((a) => a.isCorrect).length;
     const accuracy = totalAttempts > 0 ? Math.round((correctAttempts / totalAttempts) * 100) : 0;
 
-    // Skill breakdown
     const skillStats: Record<string, { total: number; correct: number; incorrect: number }> = {};
     collectedAttempts.forEach((att) => {
       if (!skillStats[att.skillId]) {
@@ -351,13 +1161,11 @@ async function startServer() {
       }
     });
 
-    // Total credits awarded across all attempts
     const totalCreditsDistributed = collectedAttempts.reduce(
       (sum, att) => sum + (att.creditsAwarded || 0),
       0
     );
 
-    // Event type distribution
     const eventCounts: Record<string, number> = {};
     collectedEvents.forEach((e) => {
       eventCounts[e.eventType] = (eventCounts[e.eventType] || 0) + 1;
@@ -379,8 +1187,8 @@ async function startServer() {
     });
   });
 
-  // 7. List Collected Attempts (Filterable)
-  app.get('/api/data/attempts', (req: Request, res: Response) => {
+  // 7. List Collected Attempts (Class Teacher ONLY)
+  app.get('/api/data/attempts', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
     let results = [...collectedAttempts];
     const { skillId, isCorrect, attemptType, limit } = req.query;
 
@@ -402,8 +1210,8 @@ async function startServer() {
     });
   });
 
-  // 8. List Collected Events
-  app.get('/api/data/events', (req: Request, res: Response) => {
+  // 8. List Collected Events (Class Teacher ONLY)
+  app.get('/api/data/events', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
     let results = [...collectedEvents];
     const { eventType, skillId, limit } = req.query;
 
@@ -421,8 +1229,8 @@ async function startServer() {
     });
   });
 
-  // 9. Full JSON Export Endpoint
-  app.get('/api/data/export/json', (req: Request, res: Response) => {
+  // 9. Full JSON Export Endpoint (Class Teacher ONLY)
+  app.get('/api/data/export/json', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
     res.setHeader('Content-Type', 'application/json');
     res.setHeader(
       'Content-Disposition',
@@ -439,8 +1247,8 @@ async function startServer() {
     });
   });
 
-  // 10. CSV Export Endpoint (For Teachers & Researchers)
-  app.get('/api/data/export/csv', (req: Request, res: Response) => {
+  // 10. CSV Export Endpoint (Class Teacher ONLY)
+  app.get('/api/data/export/csv', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
     const headers = [
       'AttemptID',
       'Timestamp',
@@ -483,10 +1291,11 @@ async function startServer() {
     return res.send(csvContent);
   });
 
-  // 11. Clear Data / Reset
-  app.post('/api/data/clear', (req: Request, res: Response) => {
+  // 11. Clear Data / Reset (Class Teacher ONLY)
+  app.post('/api/data/clear', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
     collectedEvents.length = 0;
     collectedAttempts.length = 0;
+    persistAppData();
     return res.json({ success: true, message: 'Collected dataset cleared successfully' });
   });
 

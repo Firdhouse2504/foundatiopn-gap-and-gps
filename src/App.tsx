@@ -1,10 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Student, UserRole, NavigationTab, Question, SubjectType } from './types';
 import { storageService } from './services/storageService';
+import { firestoreService } from './services/firestoreService';
 import { soundService } from './services/soundService';
+import {
+  authService,
+  AuthUser,
+  AccountRole,
+  ROLE_DASHBOARD_PATH,
+  ROLE_DISPLAY_LABEL,
+} from './services/authService';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { OnboardingView } from './views/OnboardingView';
+import { AuthView } from './views/AuthView';
 import { ProfileSetupView } from './views/ProfileSetupView';
 import { SkillCheckView } from './views/SkillCheckView';
 import { SkillResultView } from './views/SkillResultView';
@@ -20,67 +29,283 @@ import { AdaptiveRemediationModal } from './views/AdaptiveRemediationModal';
 import { ReassessmentModal } from './views/ReassessmentModal';
 import { MasterySuccessModal } from './views/MasterySuccessModal';
 
+function normalizePath(pathname: string): string {
+  if (!pathname || pathname === '/') return '/';
+  return pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+}
+
+function pathToRole(path: string): AccountRole | null {
+  if (path === '/student') return 'STUDENT';
+  if (path === '/parent') return 'PARENT';
+  if (path === '/teacher') return 'TEACHER';
+  return null;
+}
+
+function parseRoleParam(search: string): AccountRole {
+  const params = new URLSearchParams(search);
+  const role = params.get('role')?.toUpperCase();
+  if (role === 'PARENT' || role === 'TEACHER' || role === 'STUDENT') {
+    return role;
+  }
+  return 'STUDENT';
+}
+
+function roleToViewMode(role: AccountRole): UserRole {
+  if (role === 'PARENT') return 'PARENT';
+  if (role === 'TEACHER') return 'TEACHER';
+  return 'CHILD';
+}
+
+function bindStudentToAuthUser(base: Student, user: AuthUser): Student {
+  return {
+    ...base,
+    id: user.id,
+    name: user.name,
+    grade: user.grade || base.grade,
+    language: user.language || base.language,
+    viewMode: 'CHILD',
+  };
+}
+
 export default function App() {
   const [student, setStudent] = useState<Student>(() => storageService.getStudent());
-  const [currentView, setCurrentView] = useState<'ONBOARDING' | 'PROFILE_SETUP' | 'SKILL_CHECK' | 'SKILL_RESULT' | 'MAIN'>('MAIN');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [isAuthChecking, setIsAuthChecking] = useState(true);
+
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    normalizePath(window.location.pathname)
+  );
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER'>(() =>
+    normalizePath(window.location.pathname) === '/register' ? 'REGISTER' : 'LOGIN'
+  );
+  const [authRole, setAuthRole] = useState<AccountRole>(() =>
+    parseRoleParam(window.location.search)
+  );
+  const [accessDeniedNotice, setAccessDeniedNotice] = useState<string | null>(null);
+
+  const [studentFlowView, setStudentFlowView] = useState<
+    'MAIN' | 'PROFILE_SETUP' | 'SKILL_CHECK' | 'SKILL_RESULT'
+  >('MAIN');
   const [currentTab, setCurrentTab] = useState<NavigationTab>('HOME');
-  const [userRole, setUserRole] = useState<UserRole>('CHILD');
+
+  // Keep latest authUser inside popstate listener
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
 
   // Modal states for Adaptive GPS Loop
   const [remediationQuestion, setRemediationQuestion] = useState<Question | null>(null);
   const [showReassessment, setShowReassessment] = useState(false);
   const [showMasteryCelebration, setShowMasteryCelebration] = useState(false);
-  const [masteredSkillInfo, setMasteredSkillInfo] = useState<{ skillName: string; nextSkillName: string }>({
+  const [masteredSkillInfo, setMasteredSkillInfo] = useState<{
+    skillName: string;
+    nextSkillName: string;
+  }>({
     skillName: 'Place Value',
     nextSkillName: 'Addition',
   });
 
-  // Sync state to local storage whenever student changes
+  const navigate = useCallback((path: string, options?: { replace?: boolean }) => {
+    const targetUrl = path;
+    const cleanPath = normalizePath(path.split('?')[0]);
+    const search = path.includes('?') ? `?${path.split('?')[1]}` : '';
+    if (options?.replace) {
+      window.history.replaceState(null, '', targetUrl);
+    } else if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+      window.history.pushState(null, '', targetUrl);
+    }
+    setCurrentPath(cleanPath);
+    if (cleanPath === '/login') {
+      setAuthMode('LOGIN');
+      setAuthRole(parseRoleParam(search));
+    } else if (cleanPath === '/register') {
+      setAuthMode('REGISTER');
+      setAuthRole(parseRoleParam(search));
+    }
+  }, []);
+
+  const enforceRoute = useCallback(
+    (user: AuthUser | null, rawPath: string, rawSearch: string) => {
+      const cleanPath = normalizePath(rawPath);
+      const requestedRole = pathToRole(cleanPath);
+
+      if (user) {
+        const allowedPath = ROLE_DASHBOARD_PATH[user.role];
+        if (requestedRole && requestedRole !== user.role) {
+          setAccessDeniedNotice(
+            `Access denied: Your ${ROLE_DISPLAY_LABEL[user.role]} account cannot open the ${ROLE_DISPLAY_LABEL[requestedRole]} dashboard. Redirected to your ${ROLE_DISPLAY_LABEL[user.role]} dashboard.`
+          );
+          navigate(allowedPath, { replace: true });
+          return;
+        }
+        if (cleanPath !== allowedPath) {
+          navigate(allowedPath, { replace: true });
+          return;
+        }
+        setCurrentPath(cleanPath);
+        return;
+      }
+
+      // Unauthenticated user
+      if (requestedRole) {
+        setAccessDeniedNotice(
+          `Please sign in with your ${ROLE_DISPLAY_LABEL[requestedRole]} credentials to access the ${ROLE_DISPLAY_LABEL[requestedRole]} dashboard.`
+        );
+        navigate(`/login?role=${requestedRole}`, { replace: true });
+        return;
+      }
+      if (cleanPath === '/login' || cleanPath === '/register' || cleanPath === '/') {
+        setCurrentPath(cleanPath);
+        if (cleanPath === '/login') {
+          setAuthMode('LOGIN');
+          setAuthRole(parseRoleParam(rawSearch));
+        } else if (cleanPath === '/register') {
+          setAuthMode('REGISTER');
+          setAuthRole(parseRoleParam(rawSearch));
+        }
+        return;
+      }
+      navigate('/', { replace: true });
+    },
+    [navigate]
+  );
+
+  // Verify session on mount against server (never trust client-side role storage)
+  useEffect(() => {
+    let active = true;
+    const verify = async () => {
+      try {
+        const session = await authService.getCurrentSession();
+        if (!active) return;
+        if (session.authenticated && session.user) {
+          setAuthUser(session.user);
+          if (session.user.role === 'STUDENT') {
+            setStudent((prev) => bindStudentToAuthUser(prev, session.user!));
+          }
+          enforceRoute(session.user, window.location.pathname, window.location.search);
+        } else {
+          setAuthUser(null);
+          enforceRoute(null, window.location.pathname, window.location.search);
+        }
+      } catch {
+        if (!active) return;
+        setAuthUser(null);
+        enforceRoute(null, window.location.pathname, window.location.search);
+      } finally {
+        if (active) setIsAuthChecking(false);
+      }
+    };
+    void verify();
+    return () => {
+      active = false;
+    };
+  }, [enforceRoute]);
+
+  // Listen to browser Back / Forward navigation
+  useEffect(() => {
+    const handlePopState = () => {
+      enforceRoute(authUserRef.current, window.location.pathname, window.location.search);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [enforceRoute]);
+
+  // Track active study time in Cloud Firestore for authenticated students (flushes every 60s or on hide)
+  const studentRef = useRef<Student>(student);
+  studentRef.current = student;
+  useEffect(() => {
+    if (authUser?.role !== 'STUDENT') return;
+    let sessionStartMs = document.visibilityState === 'visible' ? Date.now() : 0;
+
+    const flushStudyTime = () => {
+      if (!sessionStartMs) return;
+      const elapsedSeconds = Math.floor((Date.now() - sessionStartMs) / 1000);
+      sessionStartMs = document.visibilityState === 'visible' ? Date.now() : 0;
+      if (elapsedSeconds >= 10) {
+        void firestoreService.recordStudySessionTime(studentRef.current, elapsedSeconds);
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        flushStudyTime();
+      }
+    }, 60000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushStudyTime();
+      } else {
+        sessionStartMs = Date.now();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      flushStudyTime();
+    };
+  }, [authUser?.id, authUser?.role]);
+
+  // Sync student changes ONLY for verified STUDENT role
   const handleUpdateStudent = (updatedStudent: Student) => {
-    setStudent(updatedStudent);
-    storageService.saveStudent(updatedStudent);
+    if (authUser?.role !== 'STUDENT') return;
+    const bound = bindStudentToAuthUser(updatedStudent, authUser);
+    setStudent(bound);
+    storageService.saveStudent(bound);
   };
 
-  // Switch subject (Math <-> English)
+  // Switch subject (Math <-> English) — Student only
   const handleSwitchSubject = (subject: SubjectType) => {
+    if (authUser?.role !== 'STUDENT') return;
     const updated = storageService.switchSubject(student, subject);
     handleUpdateStudent(updated);
   };
 
-  // Start fresh from Onboarding
-  const handleStartJourney = () => {
-    setCurrentView('PROFILE_SETUP');
-  };
-
-  // Fast-track demo (Rahul - Class 5)
-  const handleTryDemo = () => {
+  // Reset demo learning progress while keeping the authenticated Student's identity locked
+  const handleResetStudentProgress = () => {
+    if (authUser?.role !== 'STUDENT') return;
     const demo = storageService.resetToDemoStudent();
-    setStudent(demo);
-    setUserRole('CHILD');
-    setCurrentView('MAIN');
+    const bound = bindStudentToAuthUser(demo, authUser);
+    setStudent(bound);
+    storageService.saveStudent(bound);
+    setStudentFlowView('MAIN');
     setCurrentTab('HOME');
   };
 
-  // Profile setup submission
+  // Profile setup completion (Student only)
   const handleProfileComplete = (
     name: string,
     grade: 'Class 3' | 'Class 4' | 'Class 5',
     language: 'English' | 'Hindi'
   ) => {
+    if (authUser?.role !== 'STUDENT') return;
     const newStudent = storageService.createStudent(name, grade, language);
-    setStudent(newStudent);
-    setCurrentView('SKILL_CHECK');
+    const bound = bindStudentToAuthUser(newStudent, {
+      ...authUser,
+      name: name.trim() || authUser.name,
+      grade,
+      language,
+    });
+    setStudent(bound);
+    storageService.saveStudent(bound);
+    void authService.updatePreferences({ name: bound.name, grade, language }).then((updated) => {
+      if (updated) setAuthUser(updated);
+    });
+    setStudentFlowView('SKILL_CHECK');
   };
 
   // Diagnostic completion
   const handleSkillCheckComplete = (answers: Record<string, boolean>) => {
+    if (authUser?.role !== 'STUDENT') return;
     const updated = storageService.processDiagnosticResults(student, answers);
-    setStudent(updated);
-    setCurrentView('SKILL_RESULT');
+    handleUpdateStudent(updated);
+    setStudentFlowView('SKILL_RESULT');
   };
 
   // Reassessment passed
   const handleReassessmentPassed = () => {
+    if (authUser?.role !== 'STUDENT') return;
     setShowReassessment(false);
     const activeSub = student.activeSubject || 'MATH';
     const currentSkillId = activeSub === 'ENGLISH' ? 'verbs-tenses' : 'place-val';
@@ -92,220 +317,316 @@ export default function App() {
     });
 
     const updated = storageService.completeSkillMastery(student, currentSkillId, nextSkillId);
-    setStudent(updated);
+    handleUpdateStudent(updated);
     setShowMasteryCelebration(true);
   };
 
-  const handleRoleChange = (newRole: UserRole) => {
-    soundService.playTapSound();
-    setUserRole(newRole);
+  // Auth success handler (from Sign In, Register, or First-Time Teacher Bootstrap)
+  const handleAuthSuccess = (user: AuthUser) => {
+    setAuthUser(user);
+    setAccessDeniedNotice(null);
+    setStudentFlowView('MAIN');
+    setCurrentTab('HOME');
+
+    if (user.role === 'STUDENT') {
+      const bound = bindStudentToAuthUser(student, user);
+      setStudent(bound);
+      storageService.saveStudent(bound);
+    }
+
+    navigate(ROLE_DASHBOARD_PATH[user.role], { replace: true });
   };
 
-  const handleLanguageToggle = () => {
-    const nextLang = student.language === 'English' ? 'Hindi' : 'English';
-    const updated = { ...student, language: nextLang };
-    handleUpdateStudent(updated);
+  const handleLogout = async () => {
+    await authService.logout();
+    setAuthUser(null);
+    setAccessDeniedNotice(null);
+    setRemediationQuestion(null);
+    setShowReassessment(false);
+    setShowMasteryCelebration(false);
+    setStudentFlowView('MAIN');
+    setCurrentTab('HOME');
+    navigate('/login?role=STUDENT', { replace: true });
   };
+
+  const handleLanguageChange = (nextLang: 'English' | 'Hindi') => {
+    if (!authUser) return;
+    setAuthUser({ ...authUser, language: nextLang });
+    void authService.updatePreferences({ language: nextLang });
+
+    if (authUser.role === 'STUDENT') {
+      const updated = { ...student, language: nextLang };
+      handleUpdateStudent(updated);
+    }
+  };
+
+  // Loading state while verifying session cookie on the backend
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-screen bg-[#f8f9ff] flex items-center justify-center px-4">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-[#005da7] flex items-center justify-center shadow-md animate-pulse">
+            <span className="text-white font-black text-2xl">G</span>
+          </div>
+          <p className="text-sm font-bold text-slate-600">Verifying your session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  const effectiveRole: UserRole = authUser ? roleToViewMode(authUser.role) : 'CHILD';
+  const headerStudent: Student = authUser
+    ? authUser.role === 'STUDENT'
+      ? bindStudentToAuthUser(student, authUser)
+      : {
+          ...student,
+          id: authUser.id,
+          name: authUser.name,
+          language: authUser.language || student.language,
+          viewMode: roleToViewMode(authUser.role),
+        }
+    : student;
+
+  const isOnDashboard = Boolean(
+    authUser && currentPath === ROLE_DASHBOARD_PATH[authUser.role]
+  );
 
   return (
     <div className="min-h-screen bg-[#f8f9ff] text-[#061d32] flex flex-col font-body selection:bg-[#d1e4ff] selection:text-[#005da7]">
-      {/* Top Universal App Bar (only when in active application flow) */}
-      {currentView === 'MAIN' && (
-        <Header
-          student={student}
-          userRole={userRole}
-          onRoleChange={handleRoleChange}
-          language={student.language}
-          onToggleLanguage={handleLanguageToggle}
-          activeSubject={student.activeSubject}
-          onSwitchSubject={handleSwitchSubject}
-          onNavigateHome={() => {
-            setCurrentTab('HOME');
-            setUserRole('CHILD');
-          }}
-        />
-      )}
-
-      {/* Main Viewport Container */}
-      <main className="flex-1 flex flex-col">
-        {/* VIEW 1: ONBOARDING */}
-        {currentView === 'ONBOARDING' && (
-          <OnboardingView
-            onStartJourney={handleStartJourney}
-            onTryDemo={handleTryDemo}
-            onParentLogin={() => {
-              handleTryDemo();
-              setUserRole('PARENT');
-            }}
-            onTeacherLogin={() => {
-              handleTryDemo();
-              setUserRole('TEACHER');
+        {/* Top Universal App Bar (only shown on authenticated dashboard views) */}
+        {authUser && isOnDashboard && studentFlowView === 'MAIN' && (
+          <Header
+            student={headerStudent}
+            userRole={effectiveRole}
+            language={headerStudent.language}
+            onToggleLanguage={handleLanguageChange}
+            activeSubject={authUser.role === 'STUDENT' ? student.activeSubject : undefined}
+            onSwitchSubject={authUser.role === 'STUDENT' ? handleSwitchSubject : undefined}
+            onLogout={handleLogout}
+            onNavigateHome={() => {
+              if (authUser.role === 'STUDENT') {
+                setCurrentTab('HOME');
+              } else {
+                navigate(ROLE_DASHBOARD_PATH[authUser.role]);
+              }
             }}
           />
         )}
 
-        {/* VIEW 2: PROFILE SETUP */}
-        {currentView === 'PROFILE_SETUP' && (
-          <ProfileSetupView
-            onComplete={handleProfileComplete}
-            onBack={() => setCurrentView('ONBOARDING')}
-          />
+        {/* Access Denied Redirect Banner inside authenticated dashboards */}
+        {authUser && isOnDashboard && accessDeniedNotice && (
+          <div className="max-w-5xl w-full mx-auto px-4 md:px-8 pt-4">
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start gap-2.5">
+                <span className="material-symbols-outlined text-amber-600 text-lg shrink-0">
+                  shield
+                </span>
+                <span>{accessDeniedNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAccessDeniedNotice(null)}
+                className="p-1 rounded-lg hover:bg-amber-100 text-amber-800 cursor-pointer shrink-0"
+                aria-label="Dismiss notice"
+              >
+                <span className="material-symbols-outlined text-base">close</span>
+              </button>
+            </div>
+          </div>
         )}
 
-        {/* VIEW 3: SKILL CHECK (DIAGNOSTIC) */}
-        {currentView === 'SKILL_CHECK' && (
-          <SkillCheckView
+        {/* Main Viewport Container */}
+        <main className="flex-1 flex flex-col">
+          {/* UNAUTHENTICATED: WELCOME / ONBOARDING */}
+          {!authUser && currentPath === '/' && (
+            <OnboardingView
+              onStartJourney={() => {
+                setAccessDeniedNotice(null);
+                navigate('/register?role=STUDENT');
+              }}
+              onTryDemo={() => {
+                setAccessDeniedNotice(null);
+                navigate('/login?role=STUDENT');
+              }}
+              onParentLogin={() => {
+                setAccessDeniedNotice(null);
+                navigate('/login?role=PARENT');
+              }}
+              onTeacherLogin={() => {
+                setAccessDeniedNotice(null);
+                navigate('/login?role=TEACHER');
+              }}
+            />
+          )}
+
+          {/* UNAUTHENTICATED: LOGIN / REGISTER */}
+          {!authUser && (currentPath === '/login' || currentPath === '/register') && (
+            <AuthView
+              initialMode={authMode}
+              initialRole={authRole}
+              accessDeniedNotice={accessDeniedNotice}
+              onAuthSuccess={(user) => handleAuthSuccess(user)}
+              onBackToWelcome={() => {
+                setAccessDeniedNotice(null);
+                navigate('/');
+              }}
+            />
+          )}
+
+          {/* AUTHENTICATED: PARENT DASHBOARD (STRICTLY PARENT ROLE ONLY) */}
+          {authUser?.role === 'PARENT' && currentPath === '/parent' && (
+            <ParentDashboardView
+              student={headerStudent}
+              authUser={authUser}
+              onLogout={handleLogout}
+            />
+          )}
+
+          {/* AUTHENTICATED: CLASS TEACHER DASHBOARD (STRICTLY TEACHER ROLE ONLY) */}
+          {authUser?.role === 'TEACHER' && currentPath === '/teacher' && (
+            <TeacherDashboardView
+              student={headerStudent}
+              authUser={authUser}
+              onLogout={handleLogout}
+            />
+          )}
+
+          {/* AUTHENTICATED: STUDENT EXPERIENCE (STRICTLY STUDENT ROLE ONLY) */}
+          {authUser?.role === 'STUDENT' && currentPath === '/student' && (
+            <>
+              {studentFlowView === 'PROFILE_SETUP' && (
+                <ProfileSetupView
+                  onComplete={handleProfileComplete}
+                  onBack={() => setStudentFlowView('MAIN')}
+                />
+              )}
+
+              {studentFlowView === 'SKILL_CHECK' && (
+                <SkillCheckView
+                  language={student.language}
+                  onComplete={handleSkillCheckComplete}
+                  onExit={() => setStudentFlowView('MAIN')}
+                />
+              )}
+
+              {studentFlowView === 'SKILL_RESULT' && (
+                <SkillResultView
+                  student={student}
+                  onStartLearning={() => {
+                    setStudentFlowView('MAIN');
+                    setCurrentTab('LEARN');
+                  }}
+                />
+              )}
+
+              {studentFlowView === 'MAIN' && (
+                <>
+                  {currentTab === 'HOME' && (
+                    <HomeView
+                      student={student}
+                      onNavigateTab={(tab) => setCurrentTab(tab)}
+                      onStartSkillLesson={(skillId) => {
+                        handleUpdateStudent({ ...student, activeSkillId: skillId });
+                        setCurrentTab('LEARN');
+                      }}
+                      onStartQuickPractice={() => {
+                        setCurrentTab('PRACTICE');
+                      }}
+                      onSwitchSubject={handleSwitchSubject}
+                    />
+                  )}
+
+                  {currentTab === 'LEARN' && (
+                    <LearnView
+                      student={student}
+                      onNavigateToPractice={() => setCurrentTab('PRACTICE')}
+                      onStudentUpdated={handleUpdateStudent}
+                    />
+                  )}
+
+                  {currentTab === 'PRACTICE' && (
+                    <PracticeView
+                      student={student}
+                      onStudentUpdated={handleUpdateStudent}
+                      onTriggerAdaptiveRemediation={(q) => setRemediationQuestion(q)}
+                      onTriggerReassessment={() => setShowReassessment(true)}
+                      onBackToLearn={() => setCurrentTab('LEARN')}
+                    />
+                  )}
+
+                  {currentTab === 'PUZZLES' && (
+                    <MathPuzzlesView
+                      student={student}
+                      onStudentUpdated={handleUpdateStudent}
+                      onNavigateTab={(tab) => setCurrentTab(tab)}
+                    />
+                  )}
+
+                  {currentTab === 'JOURNEY' && (
+                    <JourneyView
+                      student={student}
+                      onSelectSkill={(skillId) => {
+                        handleUpdateStudent({ ...student, activeSkillId: skillId });
+                        setCurrentTab('LEARN');
+                      }}
+                      onSwitchSubject={handleSwitchSubject}
+                    />
+                  )}
+
+                  {currentTab === 'PROFILE' && (
+                    <ProfileView
+                      student={student}
+                      onResetDemo={handleResetStudentProgress}
+                      onLogout={handleLogout}
+                      onToggleLanguage={handleLanguageChange}
+                    />
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </main>
+
+        {/* Floating Bottom Navigation Bar (Strictly Student view only) */}
+        {authUser?.role === 'STUDENT' && currentPath === '/student' && studentFlowView === 'MAIN' && (
+          <BottomNav currentTab={currentTab} onSelectTab={(tab) => setCurrentTab(tab)} />
+        )}
+
+        {/* MODAL 1: ADAPTIVE REMEDIATION ("Let's Try It Another Way") */}
+        {authUser?.role === 'STUDENT' && remediationQuestion && (
+          <AdaptiveRemediationModal
+            question={remediationQuestion}
             language={student.language}
-            onComplete={handleSkillCheckComplete}
-            onExit={() => setCurrentView('ONBOARDING')}
+            onCloseAndRetry={() => setRemediationQuestion(null)}
           />
         )}
 
-        {/* VIEW 4: SKILL RESULTS */}
-        {currentView === 'SKILL_RESULT' && (
-          <SkillResultView
+        {/* MODAL 2: REASSESSMENT CHALLENGE */}
+        {authUser?.role === 'STUDENT' && showReassessment && (
+          <ReassessmentModal
             student={student}
-            onStartLearning={() => {
-              setCurrentView('MAIN');
+            onStudentUpdated={handleUpdateStudent}
+            onPassed={handleReassessmentPassed}
+            onClose={() => setShowReassessment(false)}
+          />
+        )}
+
+        {/* MODAL 3: MASTERY SUCCESS CELEBRATION */}
+        {authUser?.role === 'STUDENT' && showMasteryCelebration && (
+          <MasterySuccessModal
+            skillName={masteredSkillInfo.skillName}
+            nextSkillName={masteredSkillInfo.nextSkillName}
+            onContinueLearning={() => {
+              setShowMasteryCelebration(false);
               setCurrentTab('LEARN');
             }}
+            onViewJourney={() => {
+              setShowMasteryCelebration(false);
+              setCurrentTab('JOURNEY');
+            }}
           />
         )}
 
-        {/* VIEW 5: MAIN APP (CHILD / PARENT / TEACHER) */}
-        {currentView === 'MAIN' && (
-          <>
-            {/* PARENT DASHBOARD */}
-            {userRole === 'PARENT' && (
-              <ParentDashboardView
-                student={student}
-                onSwitchToChild={() => setUserRole('CHILD')}
-              />
-            )}
-
-            {/* TEACHER DASHBOARD */}
-            {userRole === 'TEACHER' && (
-              <TeacherDashboardView
-                student={student}
-                onSwitchToChild={() => setUserRole('CHILD')}
-              />
-            )}
-
-            {/* CHILD EXPERIENCE */}
-            {userRole === 'CHILD' && (
-              <>
-                {currentTab === 'HOME' && (
-                  <HomeView
-                    student={student}
-                    onNavigateTab={(tab) => setCurrentTab(tab)}
-                    onStartSkillLesson={(skillId) => {
-                      handleUpdateStudent({ ...student, activeSkillId: skillId });
-                      setCurrentTab('LEARN');
-                    }}
-                    onStartQuickPractice={() => {
-                      setCurrentTab('PRACTICE');
-                    }}
-                    onSwitchSubject={handleSwitchSubject}
-                  />
-                )}
-
-                {currentTab === 'LEARN' && (
-                  <LearnView
-                    student={student}
-                    onNavigateToPractice={() => setCurrentTab('PRACTICE')}
-                    onStudentUpdated={handleUpdateStudent}
-                  />
-                )}
-
-                {currentTab === 'PRACTICE' && (
-                  <PracticeView
-                    student={student}
-                    onStudentUpdated={handleUpdateStudent}
-                    onTriggerAdaptiveRemediation={(q) => setRemediationQuestion(q)}
-                    onTriggerReassessment={() => setShowReassessment(true)}
-                    onBackToLearn={() => setCurrentTab('LEARN')}
-                  />
-                )}
-
-                {currentTab === 'PUZZLES' && (
-                  <MathPuzzlesView
-                    student={student}
-                    onStudentUpdated={handleUpdateStudent}
-                    onNavigateTab={(tab) => setCurrentTab(tab)}
-                  />
-                )}
-
-                {currentTab === 'JOURNEY' && (
-                  <JourneyView
-                    student={student}
-                    onSelectSkill={(skillId) => {
-                      handleUpdateStudent({ ...student, activeSkillId: skillId });
-                      setCurrentTab('LEARN');
-                    }}
-                    onSwitchSubject={handleSwitchSubject}
-                  />
-                )}
-
-                {currentTab === 'PROFILE' && (
-                  <ProfileView
-                    student={student}
-                    onResetDemo={handleTryDemo}
-                    onLogout={() => {
-                      setCurrentView('ONBOARDING');
-                      setUserRole('CHILD');
-                    }}
-                    onSwitchToParent={() => setUserRole('PARENT')}
-                    onSwitchToTeacher={() => setUserRole('TEACHER')}
-                    onToggleLanguage={(lang) => {
-                      handleUpdateStudent({ ...student, language: lang });
-                    }}
-                  />
-                )}
-              </>
-            )}
-          </>
-        )}
-      </main>
-
-      {/* Floating Bottom Navigation Bar (Shown on Child view) */}
-      {currentView === 'MAIN' && userRole === 'CHILD' && (
-        <BottomNav currentTab={currentTab} onSelectTab={(tab) => setCurrentTab(tab)} />
-      )}
-
-      {/* MODAL 1: ADAPTIVE REMEDIATION ("Let's Try It Another Way") */}
-      {remediationQuestion && (
-        <AdaptiveRemediationModal
-          question={remediationQuestion}
-          language={student.language}
-          onCloseAndRetry={() => setRemediationQuestion(null)}
-        />
-      )}
-
-      {/* MODAL 2: REASSESSMENT CHALLENGE */}
-      {showReassessment && (
-        <ReassessmentModal
-          student={student}
-          onStudentUpdated={handleUpdateStudent}
-          onPassed={handleReassessmentPassed}
-          onClose={() => setShowReassessment(false)}
-        />
-      )}
-
-      {/* MODAL 3: MASTERY SUCCESS CELEBRATION */}
-      {showMasteryCelebration && (
-        <MasterySuccessModal
-          skillName={masteredSkillInfo.skillName}
-          nextSkillName={masteredSkillInfo.nextSkillName}
-          onContinueLearning={() => {
-            setShowMasteryCelebration(false);
-            setCurrentTab('LEARN');
-          }}
-          onViewJourney={() => {
-            setShowMasteryCelebration(false);
-            setCurrentTab('JOURNEY');
-          }}
-        />
-      )}
     </div>
   );
 }

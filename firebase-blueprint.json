@@ -1,0 +1,303 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Tracks a student's overall learning state, study time, lesson completion, quiz metrics, and daily streak.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this student profile",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "description": "Application student record identifier",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Student display name",
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["Class 3", "Class 4", "Class 5"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["English", "Hindi"]
+        },
+        "activeSubject": {
+          "type": "string",
+          "enum": ["MATH", "ENGLISH"]
+        },
+        "activeSkillId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creditPoints": {
+          "type": "number",
+          "description": "Total earned credit points"
+        },
+        "completedActivitiesCount": {
+          "type": "number"
+        },
+        "completedLessonsCount": {
+          "type": "number"
+        },
+        "studyTimeSeconds": {
+          "type": "number",
+          "description": "Accumulated study time in seconds"
+        },
+        "quizAttemptsCount": {
+          "type": "number"
+        },
+        "quizCorrectCount": {
+          "type": "number"
+        },
+        "currentStreak": {
+          "type": "number"
+        },
+        "bestStreak": {
+          "type": "number"
+        },
+        "totalPuzzlesSolved": {
+          "type": "number"
+        },
+        "masteredSkillCount": {
+          "type": "number"
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "studentId",
+        "name",
+        "grade",
+        "language",
+        "activeSubject",
+        "activeSkillId",
+        "creditPoints",
+        "completedActivitiesCount",
+        "completedLessonsCount",
+        "studyTimeSeconds",
+        "quizAttemptsCount",
+        "quizCorrectCount",
+        "currentStreak",
+        "bestStreak",
+        "totalPuzzlesSolved",
+        "masteredSkillCount",
+        "lastActiveDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyActivity": {
+      "title": "StudyActivity",
+      "description": "Append-only record of student study activities, lesson completions, puzzles, streaks, and study session time.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "LESSON_STARTED",
+            "LESSON_COMPLETED",
+            "PRACTICE_CORRECT",
+            "PRACTICE_INCORRECT",
+            "DIAGNOSTIC_COMPLETED",
+            "QUIZ_ATTEMPT",
+            "PUZZLE_SOLVED",
+            "PUZZLE_ATTEMPTED",
+            "SKILL_MASTERED",
+            "SUBJECT_SWITCHED",
+            "STUDY_SESSION_TIME",
+            "STREAK_UPDATED"
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "enum": ["MATH", "ENGLISH"]
+        },
+        "skillId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "isCorrect": {
+          "type": "boolean"
+        },
+        "creditsAwarded": {
+          "type": "number"
+        },
+        "currentStreak": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "studentId",
+        "studentName",
+        "eventType",
+        "subject",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Append-only record of practice, diagnostic, reassessment, and puzzle quiz performance.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "skillId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "attemptType": {
+          "type": "string",
+          "enum": ["PRACTICE", "REASSESSMENT", "REVISION", "DIAGNOSTIC", "PUZZLE"]
+        },
+        "questionPrompt": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "selectedAnswer": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "correctAnswer": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "isCorrect": {
+          "type": "boolean"
+        },
+        "scoreChange": {
+          "type": "number"
+        },
+        "creditsAwarded": {
+          "type": "number"
+        },
+        "timeSpentMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "studentId",
+        "studentName",
+        "skillId",
+        "attemptType",
+        "questionPrompt",
+        "selectedAnswer",
+        "correctAnswer",
+        "isCorrect",
+        "scoreChange",
+        "creditsAwarded",
+        "timeSpentMs",
+        "createdAt"
+      ]
+    },
+    "AuthorizedTeacher": {
+      "title": "AuthorizedTeacher",
+      "description": "Allowlisted Class Teacher UID document enabling teacher dashboard monitoring queries.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "addedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/students/{studentUid}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Per-student progress summary, study time, lessons completed, quiz stats, and daily streak (document ID is Firebase Auth UID)."
+    },
+    "/studyActivities/{activityId}": {
+      "schema": { "$ref": "#/entities/StudyActivity" },
+      "description": "Immutable log of student study events, lesson completions, puzzle solves, and study session time increments."
+    },
+    "/quizAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Immutable log of student quiz, practice, diagnostic, reassessment, and puzzle attempts."
+    },
+    "/teachers/{teacherUid}": {
+      "schema": { "$ref": "#/entities/AuthorizedTeacher" },
+      "description": "Authorized Class Teacher UIDs permitted to monitor classroom Firestore collections."
+    }
+  }
+}

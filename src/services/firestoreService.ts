@@ -1,0 +1,410 @@
+import {
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  addDoc,
+  collection,
+  getDocs,
+  query,
+  orderBy,
+  limit,
+  serverTimestamp,
+  increment,
+} from 'firebase/firestore';
+import { db, auth, OperationType, handleFirestoreError } from './firebase';
+import { Student } from '../types';
+import { puzzleStreakService } from './puzzleStreakService';
+
+const ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
+
+function sanitizeId(raw: string | undefined, fallback = 'general'): string {
+  const cleaned = String(raw || fallback)
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '-')
+    .slice(0, 64);
+  return ID_PATTERN.test(cleaned) && cleaned.length > 0 ? cleaned : fallback;
+}
+
+function clampString(raw: unknown, maxLen: number, fallback = ''): string {
+  const str = String(raw ?? fallback).trim();
+  return (str || fallback).slice(0, maxLen);
+}
+
+function clampNumber(raw: unknown, min = 0, max = 1000000): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return min;
+  return Math.min(max, Math.max(min, n));
+}
+
+function countMasteredSkills(student: Student): number {
+  return Object.values(student.skills || {}).filter((s) => s.status === 'MASTERED').length;
+}
+
+function todayIsoDate(): string {
+  return new Date().toISOString().split('T')[0];
+}
+
+export type StudyEventType =
+  | 'LESSON_STARTED'
+  | 'LESSON_COMPLETED'
+  | 'PRACTICE_CORRECT'
+  | 'PRACTICE_INCORRECT'
+  | 'DIAGNOSTIC_COMPLETED'
+  | 'QUIZ_ATTEMPT'
+  | 'PUZZLE_SOLVED'
+  | 'PUZZLE_ATTEMPTED'
+  | 'SKILL_MASTERED'
+  | 'SUBJECT_SWITCHED'
+  | 'STUDY_SESSION_TIME'
+  | 'STREAK_UPDATED';
+
+export interface FirestoreStudentRecord {
+  id: string;
+  ownerId: string;
+  studentId: string;
+  name: string;
+  grade: 'Class 3' | 'Class 4' | 'Class 5';
+  language: 'English' | 'Hindi';
+  activeSubject: 'MATH' | 'ENGLISH';
+  activeSkillId: string;
+  creditPoints: number;
+  completedActivitiesCount: number;
+  completedLessonsCount: number;
+  studyTimeSeconds: number;
+  quizAttemptsCount: number;
+  quizCorrectCount: number;
+  currentStreak: number;
+  bestStreak: number;
+  totalPuzzlesSolved: number;
+  masteredSkillCount: number;
+  lastActiveDate: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface FirestoreActivityRecord {
+  id: string;
+  ownerId: string;
+  studentId: string;
+  studentName: string;
+  eventType: StudyEventType;
+  subject: 'MATH' | 'ENGLISH';
+  skillId?: string;
+  summary: string;
+  durationSeconds?: number;
+  isCorrect?: boolean;
+  creditsAwarded?: number;
+  currentStreak?: number;
+  createdAt?: any;
+}
+
+export interface FirestoreQuizAttemptRecord {
+  id: string;
+  ownerId: string;
+  studentId: string;
+  studentName: string;
+  skillId: string;
+  attemptType: 'PRACTICE' | 'REASSESSMENT' | 'REVISION' | 'DIAGNOSTIC' | 'PUZZLE';
+  questionPrompt: string;
+  selectedAnswer: string;
+  correctAnswer: string;
+  isCorrect: boolean;
+  scoreChange: number;
+  creditsAwarded: number;
+  timeSpentMs: number;
+  createdAt?: any;
+}
+
+class FirestoreService {
+  private isReadyForWrites(): string | null {
+    const user = auth.currentUser;
+    if (!user || !user.uid || !user.emailVerified) return null;
+    return user.uid;
+  }
+
+  /**
+   * Create or update the authenticated student's summary document in Firestore
+   * without overwriting accumulated server metrics (studyTimeSeconds, quiz counts).
+   */
+  public async syncStudentProfile(
+    student: Student,
+    overrides?: {
+      completedLessonsDelta?: number;
+      studyTimeDeltaSeconds?: number;
+      quizAttemptsDelta?: number;
+      quizCorrectDelta?: number;
+      currentStreak?: number;
+      bestStreak?: number;
+      totalPuzzlesSolved?: number;
+    }
+  ): Promise<void> {
+    const uid = this.isReadyForWrites();
+    if (!uid) return;
+
+    const path = `students/${uid}`;
+    const ref = doc(db, 'students', uid);
+    const streak = puzzleStreakService.getStreakData(student.id);
+    const masteredSkillCount = countMasteredSkills(student);
+    const safeGrade =
+      student.grade === 'Class 3' || student.grade === 'Class 4' || student.grade === 'Class 5'
+        ? student.grade
+        : 'Class 5';
+    const safeLang = student.language === 'Hindi' ? 'Hindi' : 'English';
+    const safeSubject = student.activeSubject === 'ENGLISH' ? 'ENGLISH' : 'MATH';
+
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          ownerId: uid,
+          studentId: sanitizeId(student.id, uid),
+          name: clampString(student.name, 100, 'Learner'),
+          grade: safeGrade,
+          language: safeLang,
+          activeSubject: safeSubject,
+          activeSkillId: sanitizeId(student.activeSkillId, 'num-rec'),
+          creditPoints: clampNumber(student.creditPoints, 0, 10000000),
+          completedActivitiesCount: clampNumber(student.completedActivitiesCount, 0, 1000000),
+          completedLessonsCount: clampNumber(overrides?.completedLessonsDelta ?? 0, 0, 100000),
+          studyTimeSeconds: clampNumber(overrides?.studyTimeDeltaSeconds ?? 0, 0, 100000000),
+          quizAttemptsCount: clampNumber(overrides?.quizAttemptsDelta ?? 0, 0, 1000000),
+          quizCorrectCount: clampNumber(overrides?.quizCorrectDelta ?? 0, 0, 1000000),
+          currentStreak: clampNumber(overrides?.currentStreak ?? streak.currentStreak, 0, 10000),
+          bestStreak: clampNumber(overrides?.bestStreak ?? streak.bestStreak, 0, 10000),
+          totalPuzzlesSolved: clampNumber(
+            overrides?.totalPuzzlesSolved ?? streak.totalPuzzlesSolved,
+            0,
+            1000000
+          ),
+          masteredSkillCount: clampNumber(masteredSkillCount, 0, 1000),
+          lastActiveDate: todayIsoDate(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const updatePayload: Record<string, any> = {
+          studentId: sanitizeId(student.id, uid),
+          name: clampString(student.name, 100, 'Learner'),
+          grade: safeGrade,
+          language: safeLang,
+          activeSubject: safeSubject,
+          activeSkillId: sanitizeId(student.activeSkillId, 'num-rec'),
+          creditPoints: clampNumber(student.creditPoints, 0, 10000000),
+          completedActivitiesCount: clampNumber(student.completedActivitiesCount, 0, 1000000),
+          currentStreak: clampNumber(overrides?.currentStreak ?? streak.currentStreak, 0, 10000),
+          bestStreak: clampNumber(overrides?.bestStreak ?? streak.bestStreak, 0, 10000),
+          totalPuzzlesSolved: clampNumber(
+            overrides?.totalPuzzlesSolved ?? streak.totalPuzzlesSolved,
+            0,
+            1000000
+          ),
+          masteredSkillCount: clampNumber(masteredSkillCount, 0, 1000),
+          lastActiveDate: todayIsoDate(),
+          updatedAt: serverTimestamp(),
+        };
+
+        if (overrides?.completedLessonsDelta && overrides.completedLessonsDelta > 0) {
+          updatePayload.completedLessonsCount = increment(Math.floor(overrides.completedLessonsDelta));
+        }
+        if (overrides?.studyTimeDeltaSeconds && overrides.studyTimeDeltaSeconds > 0) {
+          updatePayload.studyTimeSeconds = increment(Math.floor(overrides.studyTimeDeltaSeconds));
+        }
+        if (overrides?.quizAttemptsDelta && overrides.quizAttemptsDelta > 0) {
+          updatePayload.quizAttemptsCount = increment(Math.floor(overrides.quizAttemptsDelta));
+        }
+        if (overrides?.quizCorrectDelta && overrides.quizCorrectDelta > 0) {
+          updatePayload.quizCorrectCount = increment(Math.floor(overrides.quizCorrectDelta));
+        }
+
+        await updateDoc(ref, updatePayload);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+
+  public async recordStudySessionTime(student: Student, durationSeconds: number): Promise<void> {
+    const seconds = Math.floor(clampNumber(durationSeconds, 0, 86400));
+    if (seconds < 10) return;
+
+    const uid = this.isReadyForWrites();
+    if (!uid) return;
+
+    await this.syncStudentProfile(student, { studyTimeDeltaSeconds: seconds });
+    await this.logStudyActivity({
+      student,
+      eventType: 'STUDY_SESSION_TIME',
+      skillId: student.activeSkillId,
+      summary: `Studied ${student.activeSubject === 'ENGLISH' ? 'English' : 'Math'} for ${Math.max(1, Math.round(seconds / 60))} min`,
+      durationSeconds: seconds,
+    });
+  }
+
+  public async logStudyActivity(params: {
+    student: Student;
+    eventType: StudyEventType;
+    skillId?: string;
+    summary: string;
+    durationSeconds?: number;
+    isCorrect?: boolean;
+    creditsAwarded?: number;
+    currentStreak?: number;
+  }): Promise<void> {
+    const uid = this.isReadyForWrites();
+    if (!uid) return;
+
+    const path = 'studyActivities';
+    const payload: Record<string, any> = {
+      ownerId: uid,
+      studentId: sanitizeId(params.student.id, uid),
+      studentName: clampString(params.student.name, 100, 'Learner'),
+      eventType: params.eventType,
+      subject: params.student.activeSubject === 'ENGLISH' ? 'ENGLISH' : 'MATH',
+      summary: clampString(params.summary, 240, params.eventType),
+      createdAt: serverTimestamp(),
+    };
+
+    if (params.skillId) {
+      payload.skillId = clampString(params.skillId, 64);
+    }
+    if (typeof params.durationSeconds === 'number') {
+      payload.durationSeconds = clampNumber(params.durationSeconds, 0, 86400);
+    }
+    if (typeof params.isCorrect === 'boolean') {
+      payload.isCorrect = params.isCorrect;
+    }
+    if (typeof params.creditsAwarded === 'number') {
+      payload.creditsAwarded = clampNumber(params.creditsAwarded, 0, 10000);
+    }
+    if (typeof params.currentStreak === 'number') {
+      payload.currentStreak = clampNumber(params.currentStreak, 0, 10000);
+    }
+
+    try {
+      await addDoc(collection(db, path), payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  public async logQuizAttempt(params: {
+    student: Student;
+    skillId: string;
+    attemptType: 'PRACTICE' | 'REASSESSMENT' | 'REVISION' | 'DIAGNOSTIC' | 'PUZZLE';
+    questionPrompt: string;
+    selectedAnswer: string | number;
+    correctAnswer: string | number;
+    isCorrect: boolean;
+    scoreChange: number;
+    creditsAwarded: number;
+    timeSpentMs?: number;
+  }): Promise<void> {
+    const uid = this.isReadyForWrites();
+    if (!uid) return;
+
+    const path = 'quizAttempts';
+    const payload = {
+      ownerId: uid,
+      studentId: sanitizeId(params.student.id, uid),
+      studentName: clampString(params.student.name, 100, 'Learner'),
+      skillId: sanitizeId(params.skillId, 'general'),
+      attemptType: params.attemptType,
+      questionPrompt: clampString(params.questionPrompt, 400, 'Practice question'),
+      selectedAnswer: clampString(params.selectedAnswer, 160, '-'),
+      correctAnswer: clampString(params.correctAnswer, 160, '-'),
+      isCorrect: Boolean(params.isCorrect),
+      scoreChange: clampNumber(params.scoreChange, -100, 100),
+      creditsAwarded: clampNumber(params.creditsAwarded, 0, 10000),
+      timeSpentMs: clampNumber(params.timeSpentMs ?? 0, 0, 3600000),
+      createdAt: serverTimestamp(),
+    };
+
+    try {
+      await addDoc(collection(db, path), payload);
+      await this.syncStudentProfile(params.student, {
+        quizAttemptsDelta: 1,
+        quizCorrectDelta: params.isCorrect ? 1 : 0,
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  // ==========================================
+  // TEACHER MONITORING QUERIES (FIRESTORE)
+  // ==========================================
+
+  public async fetchClassroomDashboard(): Promise<{
+    students: FirestoreStudentRecord[];
+    activities: FirestoreActivityRecord[];
+    quizAttempts: FirestoreQuizAttemptRecord[];
+    totalStudyMinutes: number;
+    totalLessonsCompleted: number;
+    totalQuizAttempts: number;
+    overallQuizAccuracy: number;
+    totalPuzzlesSolved: number;
+    bestClassStreak: number;
+  }> {
+    if (!auth.currentUser) {
+      return {
+        students: [],
+        activities: [],
+        quizAttempts: [],
+        totalStudyMinutes: 0,
+        totalLessonsCompleted: 0,
+        totalQuizAttempts: 0,
+        overallQuizAccuracy: 0,
+        totalPuzzlesSolved: 0,
+        bestClassStreak: 0,
+      };
+    }
+
+    const [studentsSnap, activitiesSnap, attemptsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'students'), orderBy('updatedAt', 'desc'), limit(100))).catch(
+        (err) => handleFirestoreError(err, OperationType.LIST, 'students')
+      ),
+      getDocs(
+        query(collection(db, 'studyActivities'), orderBy('createdAt', 'desc'), limit(50))
+      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'studyActivities')),
+      getDocs(
+        query(collection(db, 'quizAttempts'), orderBy('createdAt', 'desc'), limit(50))
+      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'quizAttempts')),
+    ]);
+
+    const students = studentsSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<FirestoreStudentRecord, 'id'>),
+    }));
+    const activities = activitiesSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<FirestoreActivityRecord, 'id'>),
+    }));
+    const quizAttempts = attemptsSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<FirestoreQuizAttemptRecord, 'id'>),
+    }));
+
+    const totalStudySeconds = students.reduce((s, st) => s + (st.studyTimeSeconds || 0), 0);
+    const totalLessonsCompleted = students.reduce((s, st) => s + (st.completedLessonsCount || 0), 0);
+    const totalQuizAttempts = students.reduce((s, st) => s + (st.quizAttemptsCount || 0), 0);
+    const totalQuizCorrect = students.reduce((s, st) => s + (st.quizCorrectCount || 0), 0);
+    const totalPuzzlesSolved = students.reduce((s, st) => s + (st.totalPuzzlesSolved || 0), 0);
+    const bestClassStreak = students.reduce((m, st) => Math.max(m, st.bestStreak || 0), 0);
+
+    return {
+      students,
+      activities,
+      quizAttempts,
+      totalStudyMinutes: Math.round(totalStudySeconds / 60),
+      totalLessonsCompleted,
+      totalQuizAttempts,
+      overallQuizAccuracy:
+        totalQuizAttempts > 0 ? Math.round((totalQuizCorrect / totalQuizAttempts) * 100) : 0,
+      totalPuzzlesSolved,
+      bestClassStreak,
+    };
+  }
+}
+
+export const firestoreService = new FirestoreService();

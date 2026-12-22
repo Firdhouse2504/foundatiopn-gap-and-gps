@@ -8,6 +8,7 @@ import { AnimatedVideoStoryPlayer } from '../components/AnimatedVideoStoryPlayer
 import { SongMusicStudioPlayer } from '../components/SongMusicStudioPlayer';
 import { soundService } from '../services/soundService';
 import { storageService } from '../services/storageService';
+import { firestoreService } from '../services/firestoreService';
 
 interface LearnViewProps {
   student: Student;
@@ -53,6 +54,12 @@ export const LearnView: React.FC<LearnViewProps> = ({
     if (onStudentUpdated) {
       const updated = storageService.setActiveSkill(student, skillId);
       onStudentUpdated(updated);
+      void firestoreService.logStudyActivity({
+        student: updated,
+        eventType: 'LESSON_STARTED',
+        skillId,
+        summary: `Opened lesson: ${skillId}`,
+      });
     }
   };
 
@@ -76,6 +83,14 @@ export const LearnView: React.FC<LearnViewProps> = ({
     if (newTens === 3 && newOnes === 4 && !hasCompletedDoActivity) {
       setHasCompletedDoActivity(true);
       handleGrantReward(10, 'Target Built Perfectly!');
+      void firestoreService.syncStudentProfile(student, { completedLessonsDelta: 1 });
+      void firestoreService.logStudyActivity({
+        student,
+        eventType: 'LESSON_COMPLETED',
+        skillId: activeSkill.id,
+        summary: `Completed interactive lesson: ${activeSkill.name}`,
+        creditsAwarded: 10,
+      });
     }
   };
 
@@ -83,6 +98,14 @@ export const LearnView: React.FC<LearnViewProps> = ({
     if (!hasCompletedDoActivity) {
       setHasCompletedDoActivity(true);
       handleGrantReward(10, 'Grammar Sentence Built!');
+      void firestoreService.syncStudentProfile(student, { completedLessonsDelta: 1 });
+      void firestoreService.logStudyActivity({
+        student,
+        eventType: 'LESSON_COMPLETED',
+        skillId: activeSkill.id,
+        summary: `Completed English activity: ${activeSkill.name}`,
+        creditsAwarded: 10,
+      });
     }
   };
 

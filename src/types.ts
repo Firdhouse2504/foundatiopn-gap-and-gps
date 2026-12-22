@@ -200,7 +200,19 @@ export interface Student {
   learningSessionsCount: number;
   lastSessionDate: string;
   skills: Record<string, StudentSkill>;
+  puzzleStreak?: MathPuzzleStreakData;
 }
+
+export interface MathPuzzleStreakData {
+  currentStreak: number;
+  bestStreak: number;
+  lastSolvedDate: string; // ISO date format 'YYYY-MM-DD'
+  solvedDates: string[]; // List of unique 'YYYY-MM-DD'
+  todaySolvedCount: number;
+  totalPuzzlesSolved: number;
+  streakMilestonesClaimed: number[];
+}
+
 
 export interface TeacherLearnerSummary {
   id: string;

@@ -1,24 +1,67 @@
-import React, { useState } from 'react';
+import { authService, AuthUser } from '../services/authService';
+import React, { useState, useEffect } from 'react';
 import { Student, StudentSkill } from '../types';
 import { FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
 
 interface ParentDashboardViewProps {
   student: Student;
-  onSwitchToChild: () => void;
+  authUser?: AuthUser | null;
+  onLogout: () => void;
 }
 
 export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   student,
-  onSwitchToChild,
+  authUser,
+  onLogout,
 }) => {
   const [showHomeActivityModal, setShowHomeActivityModal] = useState(false);
+  const [linkedChildren, setLinkedChildren] = useState<any[]>([]);
+  const [linkEmail, setLinkEmail] = useState('');
+  const [linkNotice, setLinkNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isLinking, setIsLinking] = useState(false);
 
-  // Derive current learning, recently mastered, and needs support from real student state
-  const activeSkill = FOUNDATIONAL_SKILLS.find((s) => s.id === student.activeSkillId) || FOUNDATIONAL_SKILLS[3];
-  const activeSkillState = student.skills[activeSkill.id];
+  const loadChildren = async () => {
+    try {
+      const children = await authService.getParentChildren();
+      setLinkedChildren(children);
+    } catch {
+      // Non-fatal
+    }
+  };
 
-  const skillsList: StudentSkill[] = Object.values(student.skills);
+  useEffect(() => {
+    void loadChildren();
+  }, []);
+
+  const handleLinkChild = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkEmail.trim()) return;
+    setIsLinking(true);
+    setLinkNotice(null);
+    try {
+      await authService.parentLinkChildByEmail(linkEmail.trim());
+      soundService.playSuccessChime();
+      setLinkNotice({ type: 'success', text: `Linked student account "${linkEmail.trim()}".` });
+      setLinkEmail('');
+      await loadChildren();
+    } catch (err: any) {
+      setLinkNotice({ type: 'error', text: err?.message || 'Student email not found.' });
+    } finally {
+      setIsLinking(false);
+    }
+  };
+
+  const primaryChild = linkedChildren[0];
+  const displayName = primaryChild?.name || student.name;
+
+  // Derive current learning, recently mastered, and needs support from linked child or active state
+  const childSkills: Record<string, StudentSkill> = primaryChild?.record?.skills || student.skills;
+  const activeSkillId = primaryChild?.record?.activeSkillId || student.activeSkillId;
+  const activeSkill = FOUNDATIONAL_SKILLS.find((s) => s.id === activeSkillId) || FOUNDATIONAL_SKILLS[3];
+  const activeSkillState = childSkills[activeSkill.id];
+
+  const skillsList: StudentSkill[] = Object.values(childSkills);
   const masteredSkills = skillsList
     .filter((s) => s.status === 'MASTERED')
     .map((s) => FOUNDATIONAL_SKILLS.find((f) => f.id === s.skillId)?.name || s.skillId);
@@ -27,36 +70,84 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
 
   return (
     <div className="flex-1 w-full max-w-5xl mx-auto px-4 md:px-8 py-6 pb-28 flex flex-col gap-6">
-      {/* Top Banner / Switch Back to Child */}
-      <div className="flex items-center justify-between bg-blue-50 p-4 rounded-2xl border border-blue-200">
+      {/* Top Banner (Parent-locked — no switch to Student or Teacher view) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between bg-blue-50 p-4 rounded-2xl border border-blue-200 gap-3">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined fill text-xl">family_restroom</span>
           </div>
           <div>
-            <p className="text-sm font-bold text-slate-900">Parent Supervision Mode</p>
-            <p className="text-xs text-slate-600 font-medium">Viewing real-time learning GPS metrics for {student.name}</p>
+            <p className="text-sm font-bold text-slate-900">
+              Parent Dashboard {authUser ? `• ${authUser.name}` : ''}
+            </p>
+            <p className="text-xs text-slate-600 font-medium">
+              {primaryChild
+                ? `Monitoring linked student: ${primaryChild.name} (${primaryChild.email})`
+                : 'Link your child’s registered student email below to view live progress'}
+            </p>
           </div>
         </div>
         <button
           onClick={() => {
             soundService.playTapSound();
-            onSwitchToChild();
+            onLogout();
           }}
-          className="px-4 py-2 bg-white hover:bg-slate-50 text-blue-600 font-bold text-xs rounded-xl border border-blue-200 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+          className="px-4 py-2 bg-white hover:bg-red-50 text-red-600 font-bold text-xs rounded-xl border border-red-200 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0"
         >
-          <span>Return to Learner View</span>
-          <span className="material-symbols-outlined text-sm">arrow_forward</span>
+          <span className="material-symbols-outlined text-sm">logout</span>
+          <span>Logout</span>
         </button>
       </div>
+
+      {/* Link Child Panel if no child is linked yet */}
+      {linkedChildren.length === 0 && (
+        <form
+          onSubmit={handleLinkChild}
+          className="p-5 rounded-3xl bg-white border border-blue-200 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3"
+        >
+          <div className="flex-1">
+            <p className="text-sm font-bold text-slate-900">Link Your Child's Student Account</p>
+            <p className="text-xs text-slate-500">
+              Enter the email address your child registered with to view their verified progress.
+            </p>
+          </div>
+          <input
+            type="email"
+            required
+            value={linkEmail}
+            onChange={(e) => setLinkEmail(e.target.value)}
+            placeholder="child@email.com"
+            className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <button
+            type="submit"
+            disabled={isLinking}
+            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            {isLinking ? 'Linking...' : 'Link Student'}
+          </button>
+        </form>
+      )}
+
+      {linkNotice && (
+        <div
+          className={`p-3 rounded-2xl text-xs font-bold border ${
+            linkNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          {linkNotice.text}
+        </div>
+      )}
 
       {/* Page Header */}
       <div>
         <h1 className="text-3xl sm:text-4xl font-black text-slate-900 mb-1 tracking-tight">
-          {student.name}'s Learning
+          {displayName}'s Learning
         </h1>
         <p className="text-base text-slate-600 font-medium">
-          Here is a summary of {student.name}'s progress and activity this week.
+          Here is a summary of {displayName}'s progress and activity this week.
         </p>
       </div>
 

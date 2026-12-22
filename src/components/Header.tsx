@@ -5,11 +5,10 @@ import { soundService } from '../services/soundService';
 interface HeaderProps {
   student?: Student;
   userRole?: UserRole;
-  onRoleChange?: (role: UserRole) => void;
-  onUpdateRole?: (role: UserRole) => void;
   language?: 'English' | 'Hindi';
   onToggleLanguage: (lang: 'English' | 'Hindi') => void;
   onNavigateHome?: () => void;
+  onLogout?: () => void;
   activeSubject?: SubjectType;
   onSwitchSubject?: (subject: SubjectType) => void;
 }
@@ -17,27 +16,18 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   student,
   userRole = 'CHILD',
-  onRoleChange,
-  onUpdateRole,
   language = 'English',
   onToggleLanguage,
   onNavigateHome,
+  onLogout,
   activeSubject = 'MATH',
   onSwitchSubject,
 }) => {
-  const [showRoleMenu, setShowRoleMenu] = useState(false);
   const [showLangMenu, setShowLangMenu] = useState(false);
 
   const currentRole = userRole || student?.viewMode || 'CHILD';
   const currentLang = language || student?.language || 'English';
   const currentSubject = activeSubject || student?.activeSubject || 'MATH';
-
-  const handleSelectRole = (role: UserRole) => {
-    soundService.playTapSound();
-    if (onRoleChange) onRoleChange(role);
-    if (onUpdateRole) onUpdateRole(role);
-    setShowRoleMenu(false);
-  };
 
   const handleToggleSubject = (subject: SubjectType) => {
     soundService.playTapSound();
@@ -126,7 +116,6 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => {
               soundService.playTapSound();
               setShowLangMenu(!showLangMenu);
-              setShowRoleMenu(false);
             }}
             className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition-all cursor-pointer"
             aria-label="Language options"
@@ -166,78 +155,58 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {/* User Info & Role Switcher */}
-        <div className="relative">
-          <button
-            onClick={() => {
-              soundService.playTapSound();
-              setShowRoleMenu(!showRoleMenu);
-              setShowLangMenu(false);
-            }}
-            className="flex items-center space-x-2 sm:space-x-3 p-1 hover:bg-slate-50 rounded-2xl border border-transparent hover:border-slate-200 transition-all text-left cursor-pointer"
-            aria-label="User role switcher"
+        {/* Locked User Role Badge & Logout */}
+        <div className="flex items-center gap-2 sm:gap-2.5">
+          <div
+            className="flex items-center space-x-2 sm:space-x-2.5 p-1 pr-2.5 rounded-2xl border border-slate-200 bg-slate-50/70"
+            title={`Signed in as ${
+              currentRole === 'CHILD'
+                ? 'Student'
+                : currentRole === 'PARENT'
+                ? 'Parent'
+                : 'Class Teacher'
+            }`}
           >
-            <div className="text-right hidden sm:block">
-              <p className="text-xs sm:text-sm font-bold text-slate-900 leading-tight">
-                {currentRole === 'CHILD' ? (student?.name || 'Rahul') : currentRole === 'PARENT' ? 'Parent' : 'Teacher'}
+            <div className="w-8 h-8 sm:w-9 sm:h-9 bg-orange-100 rounded-xl border-2 border-orange-300 flex items-center justify-center shrink-0">
+              <span className="text-base sm:text-lg">
+                {currentRole === 'TEACHER' ? '👩‍🏫' : currentRole === 'PARENT' ? '👨‍👩‍👧' : '👦'}
+              </span>
+            </div>
+            <div className="text-left hidden sm:block">
+              <p className="text-xs font-bold text-slate-900 leading-tight truncate max-w-[120px]">
+                {student?.name || 'User'}
               </p>
-              <p className="text-[10px] text-slate-500">
-                {student?.grade || 'Class 5'}
+              <p
+                className={`text-[10px] font-black uppercase tracking-wider leading-tight ${
+                  currentRole === 'TEACHER'
+                    ? 'text-amber-700'
+                    : currentRole === 'PARENT'
+                    ? 'text-emerald-700'
+                    : 'text-blue-700'
+                }`}
+              >
+                {currentRole === 'CHILD'
+                  ? 'Student'
+                  : currentRole === 'PARENT'
+                  ? 'Parent'
+                  : 'Class Teacher'}
               </p>
             </div>
+          </div>
 
-            <div className="w-9 h-9 sm:w-10 sm:h-10 bg-orange-100 rounded-2xl border-2 border-orange-400 flex items-center justify-center overflow-hidden shadow-sm shrink-0">
-              <span className="text-lg sm:text-xl">👦</span>
-            </div>
-          </button>
-
-          {showRoleMenu && (
-            <div className="absolute right-0 mt-2 w-56 bg-white rounded-3xl border border-slate-200 shadow-xl p-2 z-50 animate-in fade-in zoom-in-95 duration-150">
-              <div className="px-3 py-2 border-b border-slate-100">
-                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Switch View Mode</p>
-              </div>
-
-              <div className="space-y-1 mt-1">
-                <button
-                  onClick={() => handleSelectRole('CHILD')}
-                  className={`w-full text-left px-3 py-2.5 rounded-2xl text-xs flex items-center gap-3 transition-colors ${
-                    currentRole === 'CHILD' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span className="text-lg">👦</span>
-                  <div>
-                    <p className="font-bold">Child Learner</p>
-                    <p className="text-[10px] text-slate-400 font-normal">Interactive GPS path</p>
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => handleSelectRole('PARENT')}
-                  className={`w-full text-left px-3 py-2.5 rounded-2xl text-xs flex items-center gap-3 transition-colors ${
-                    currentRole === 'PARENT' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span className="text-lg">👨‍👩‍👧</span>
-                  <div>
-                    <p className="font-bold">Parent Dashboard</p>
-                    <p className="text-[10px] text-slate-400 font-normal">Weekly progress & home activity</p>
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => handleSelectRole('TEACHER')}
-                  className={`w-full text-left px-3 py-2.5 rounded-2xl text-xs flex items-center gap-3 transition-colors ${
-                    currentRole === 'TEACHER' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span className="text-lg">👩‍🏫</span>
-                  <div>
-                    <p className="font-bold">Teacher Class View</p>
-                    <p className="text-[10px] text-slate-400 font-normal">Foundational gaps & analytics</p>
-                  </div>
-                </button>
-              </div>
-            </div>
+          {onLogout && (
+            <button
+              onClick={() => {
+                soundService.playTapSound();
+                onLogout();
+              }}
+              className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white hover:bg-red-50 border border-slate-200 hover:border-red-200 text-slate-600 hover:text-red-600 text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer shrink-0"
+              title="Log out"
+              aria-label="Log out"
+            >
+              <span className="material-symbols-outlined text-[16px]">logout</span>
+              <span className="hidden md:inline">Logout</span>
+            </button>
           )}
         </div>
       </div>

@@ -3,18 +3,24 @@ import { Student, SubjectType } from '../types';
 import { TEACHER_CLASS_LEARNERS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
 import { apiService } from '../services/apiService';
+import { TeacherFirestorePanel } from '../components/TeacherFirestorePanel';
+import { TeacherAccountApprovalsPanel } from '../components/TeacherAccountApprovalsPanel';
+import { TeacherLoginActivityPanel } from '../components/TeacherLoginActivityPanel';
+import { AuthUser } from '../services/authService';
 
 interface TeacherDashboardViewProps {
   student: Student;
-  onSwitchToChild: () => void;
+  authUser?: AuthUser | null;
+  onLogout: () => void;
 }
 
 export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
-  onSwitchToChild,
+  authUser,
+  onLogout,
 }) => {
   const [selectedGapSkill, setSelectedGapSkill] = useState<string | null>(null);
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<'ALL' | SubjectType>('ALL');
-  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'BACKEND_DATA'>('OVERVIEW');
+  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'LOGIN_ACTIVITY' | 'BACKEND_DATA' | 'APPROVALS'>('OVERVIEW');
   const [backendOverview, setBackendOverview] = useState<any>(null);
   const [backendAttempts, setBackendAttempts] = useState<any[]>([]);
   const [backendEvents, setBackendEvents] = useState<any[]>([]);
@@ -61,7 +67,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <p className="text-sm font-bold text-amber-950">
-                Class 5 Foundational Learning GPS Analytics (Math & English)
+                Class Teacher Dashboard {authUser ? `• ${authUser.name}` : ''}
               </p>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -69,25 +75,25 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-amber-800 font-medium">
-              Real-time gap diagnosis & telemetry collection across Foundational Numeracy & English Literacy
+              Real-time gap diagnosis, telemetry collection & authorized account approvals
             </p>
           </div>
         </div>
         <button
           onClick={() => {
             soundService.playTapSound();
-            onSwitchToChild();
+            onLogout();
           }}
-          className="px-4 py-2 bg-white hover:bg-amber-100 text-amber-900 font-bold text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5 border border-amber-200 cursor-pointer shrink-0"
+          className="px-4 py-2 bg-white hover:bg-red-50 text-red-600 font-bold text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5 border border-red-200 cursor-pointer shrink-0"
         >
-          <span>Return to Learner View</span>
-          <span className="material-symbols-outlined text-sm">arrow_forward</span>
+          <span className="material-symbols-outlined text-sm">logout</span>
+          <span>Logout</span>
         </button>
       </div>
 
       {/* View Switcher Tabs */}
       <div className="flex items-center justify-between border-b border-slate-200 pb-2 flex-wrap gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={() => {
               soundService.playTapSound();
@@ -122,6 +128,36 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
                 {backendAttempts.length}
               </span>
             )}
+          </button>
+
+          <button
+            onClick={() => {
+              soundService.playTapSound();
+              setActiveTab('LOGIN_ACTIVITY');
+            }}
+            className={`px-4 py-2 rounded-xl font-bold text-sm transition-all cursor-pointer flex items-center gap-2 ${
+              activeTab === 'LOGIN_ACTIVITY'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <span className="material-symbols-outlined text-lg">fact_check</span>
+            <span>Student Logins</span>
+          </button>
+
+          <button
+            onClick={() => {
+              soundService.playTapSound();
+              setActiveTab('APPROVALS');
+            }}
+            className={`px-4 py-2 rounded-xl font-bold text-sm transition-all cursor-pointer flex items-center gap-2 ${
+              activeTab === 'APPROVALS'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <span className="material-symbols-outlined text-lg">admin_panel_settings</span>
+            <span>Account Approvals</span>
           </button>
         </div>
 
@@ -376,9 +412,16 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
             </div>
           </section>
         </>
+      ) : activeTab === 'LOGIN_ACTIVITY' ? (
+        <TeacherLoginActivityPanel />
+      ) : activeTab === 'APPROVALS' ? (
+        <TeacherAccountApprovalsPanel />
       ) : (
         /* BACKEND DATA COLLECTION & TELEMETRY INSPECTOR */
         <div className="space-y-6 animate-in fade-in duration-300">
+          {/* Cloud Firestore Live Student Monitoring */}
+          <TeacherFirestorePanel />
+
           {/* Header & Export Controls */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
             <div>
@@ -505,7 +548,13 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                  {backendAttempts.map((att: any) => (
+                  {backendAttempts.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400 font-medium">
+                        No live attempts recorded yet. Answer a practice or reassessment question to log your first real row.
+                      </td>
+                    </tr>
+                  ) : backendAttempts.map((att: any) => (
                     <tr key={att.id} className="hover:bg-slate-50 transition-colors">
                       <td className="py-3 text-slate-400 whitespace-nowrap">
                         {new Date(att.timestamp).toLocaleTimeString([], {
@@ -558,7 +607,11 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
             </h3>
 
             <div className="space-y-2 max-h-72 overflow-y-auto pr-2">
-              {backendEvents.map((evt: any) => (
+              {backendEvents.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-400 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                  No live interaction events recorded yet. Events appear automatically as learners interact with the app.
+                </div>
+              ) : backendEvents.map((evt: any) => (
                 <div
                   key={evt.id}
                   className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-2xl border border-slate-100 flex items-center justify-between text-xs transition-colors"

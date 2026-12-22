@@ -26,12 +26,18 @@ export interface AttemptPayload {
 class ApiService {
   private baseUrl = '/api';
 
+  private headers = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'LearningGPS',
+  };
+
   // Send an interaction event to backend data collector
   public async logEvent(payload: TelemetryPayload): Promise<void> {
     try {
       await fetch(`${this.baseUrl}/telemetry/event`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: this.headers,
         body: JSON.stringify(payload),
       });
     } catch {
@@ -44,7 +50,8 @@ class ApiService {
     try {
       await fetch(`${this.baseUrl}/telemetry/attempt`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: this.headers,
         body: JSON.stringify(payload),
       });
     } catch {
@@ -57,7 +64,8 @@ class ApiService {
     try {
       await fetch(`${this.baseUrl}/students/sync`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: this.headers,
         body: JSON.stringify(student),
       });
     } catch {
@@ -65,10 +73,13 @@ class ApiService {
     }
   }
 
-  // Fetch backend data collection summary
+  // Fetch backend data collection summary (Teacher ONLY — server returns 403 otherwise)
   public async getDataOverview(): Promise<any> {
     try {
-      const res = await fetch(`${this.baseUrl}/data/overview`);
+      const res = await fetch(`${this.baseUrl}/data/overview`, {
+        credentials: 'include',
+        headers: this.headers,
+      });
       if (res.ok) {
         return await res.json();
       }
@@ -78,10 +89,13 @@ class ApiService {
     return null;
   }
 
-  // Fetch attempts feed
+  // Fetch attempts feed (Teacher ONLY)
   public async getAttempts(limit = 50): Promise<any[]> {
     try {
-      const res = await fetch(`${this.baseUrl}/data/attempts?limit=${limit}`);
+      const res = await fetch(`${this.baseUrl}/data/attempts?limit=${limit}`, {
+        credentials: 'include',
+        headers: this.headers,
+      });
       if (res.ok) {
         const data = await res.json();
         return data.attempts || [];
@@ -92,10 +106,13 @@ class ApiService {
     return [];
   }
 
-  // Fetch events feed
+  // Fetch events feed (Teacher ONLY)
   public async getEvents(limit = 50): Promise<any[]> {
     try {
-      const res = await fetch(`${this.baseUrl}/data/events?limit=${limit}`);
+      const res = await fetch(`${this.baseUrl}/data/events?limit=${limit}`, {
+        credentials: 'include',
+        headers: this.headers,
+      });
       if (res.ok) {
         const data = await res.json();
         return data.events || [];

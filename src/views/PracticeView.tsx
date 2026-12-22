@@ -72,7 +72,13 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
         student,
         currentQuestion.skillId,
         true,
-        'PRACTICE'
+        'PRACTICE',
+        {
+          questionId: currentQuestion.id,
+          questionPrompt: currentQuestion.prompt,
+          selectedAnswer: selectedAnswer ?? '',
+          correctAnswer: currentQuestion.correctAnswer,
+        }
       );
       onStudentUpdated(updatedStudent);
 
@@ -101,7 +107,13 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
         student,
         currentQuestion.skillId,
         false,
-        'PRACTICE'
+        'PRACTICE',
+        {
+          questionId: currentQuestion.id,
+          questionPrompt: currentQuestion.prompt,
+          selectedAnswer: selectedAnswer ?? '',
+          correctAnswer: currentQuestion.correctAnswer,
+        }
       );
       onStudentUpdated(updatedStudent);
 

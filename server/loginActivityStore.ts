@@ -1,0 +1,542 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+
+export type SheetSyncStatus = 'PENDING' | 'SYNCED' | 'FAILED';
+
+export interface StudentLoginRecord {
+  id: string;
+  studentId: string;
+  studentName: string;
+  grade: string;
+  email: string;
+  loginDate: string; // YYYY-MM-DD
+  loginTime: string; // HH:MM:SS
+  timestamp: string; // Full ISO timestamp
+  status: 'Successful';
+  sheetSyncStatus: SheetSyncStatus;
+  sheetSyncError?: string;
+  syncedAt?: string;
+}
+
+export interface LoginSheetsConfig {
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  tabName: string;
+  webhookUrl: string;
+  webhookSecret: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface SanitizedLoginSheetsConfig {
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  tabName: string;
+  webhookConfigured: boolean;
+  webhookHost: string;
+  webhookSecretConfigured: boolean;
+  envWebhookActive: boolean;
+  envSheetActive: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export const LOGIN_SHEET_HEADERS = [
+  'Student ID',
+  'Student Name',
+  'Class',
+  'Student Email',
+  'Login Date',
+  'Login Time',
+  'Login Status',
+] as const;
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const ACTIVITY_FILE = path.join(DATA_DIR, 'login_activity.json');
+const CONFIG_FILE = path.join(DATA_DIR, 'login_sheets_config.json');
+const DEDUP_WINDOW_MS = 15_000; // Prevent duplicate rows on rapid repeat logins/retries
+const SPREADSHEET_ID_REGEX = /^[a-zA-Z0-9_-]{10,120}$/;
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function atomicWriteJson(filePath: string, data: unknown) {
+  ensureDataDir();
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  fs.renameSync(tmpFile, filePath);
+}
+
+export function extractSpreadsheetId(input: string): string | null {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  const urlMatch = trimmed.match(
+    /^https:\/\/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9_-]{10,120})(?:[/?#].*)?$/
+  );
+  if (urlMatch && urlMatch[1]) {
+    return urlMatch[1];
+  }
+  if (SPREADSHEET_ID_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+/**
+ * Only permit official Google Apps Script Web App URLs to prevent SSRF.
+ */
+export function isValidAppsScriptWebhookUrl(input: string): boolean {
+  if (!input || typeof input !== 'string') return false;
+  try {
+    const parsed = new URL(input.trim());
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'script.google.com' &&
+      parsed.pathname.startsWith('/macros/s/') &&
+      parsed.pathname.endsWith('/exec')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeSheetCell(value: unknown): string {
+  const str = String(value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 500);
+  // Protect against spreadsheet formula injection
+  if (/^[=+\-@\t]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+export function toSheetRow(record: StudentLoginRecord): string[] {
+  return [
+    sanitizeSheetCell(record.studentId),
+    sanitizeSheetCell(record.studentName),
+    sanitizeSheetCell(record.grade),
+    sanitizeSheetCell(record.email),
+    sanitizeSheetCell(record.loginDate),
+    sanitizeSheetCell(record.loginTime),
+    sanitizeSheetCell(record.status),
+  ];
+}
+
+export function quoteSheetName(name: string): string {
+  return `'${name.replace(/'/g, "''")}'`;
+}
+
+function formatDateAndTime(date: Date): { loginDate: string; loginTime: string } {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const loginDate = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const loginTime = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return { loginDate, loginTime };
+}
+
+class LoginActivityStore {
+  private records: StudentLoginRecord[] = [];
+  private storedConfig: LoginSheetsConfig = {
+    spreadsheetId: '',
+    spreadsheetUrl: '',
+    tabName: 'Student Logins',
+    webhookUrl: '',
+    webhookSecret: '',
+  };
+
+  constructor() {
+    this.load();
+  }
+
+  private load() {
+    ensureDataDir();
+    if (fs.existsSync(ACTIVITY_FILE)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(ACTIVITY_FILE, 'utf-8'));
+        if (Array.isArray(parsed?.records)) {
+          this.records = parsed.records;
+        }
+      } catch {
+        this.records = [];
+      }
+    }
+
+    if (fs.existsSync(CONFIG_FILE)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          this.storedConfig = {
+            spreadsheetId: String(parsed.spreadsheetId || ''),
+            spreadsheetUrl: String(parsed.spreadsheetUrl || ''),
+            tabName: String(parsed.tabName || 'Student Logins').slice(0, 60) || 'Student Logins',
+            webhookUrl: String(parsed.webhookUrl || ''),
+            webhookSecret: String(parsed.webhookSecret || ''),
+            updatedAt: parsed.updatedAt,
+            updatedBy: parsed.updatedBy,
+          };
+        }
+      } catch {
+        // Keep defaults
+      }
+    }
+  }
+
+  private persistRecords() {
+    atomicWriteJson(ACTIVITY_FILE, { version: 1, records: this.records });
+  }
+
+  private persistConfig() {
+    atomicWriteJson(CONFIG_FILE, this.storedConfig);
+  }
+
+  public getRawConfig(): LoginSheetsConfig {
+    const envSheetId = extractSpreadsheetId(process.env.STUDENT_LOGIN_SHEET_ID || '') || '';
+    const envTab = String(process.env.STUDENT_LOGIN_SHEET_TAB || '').trim().slice(0, 60);
+    const envWebhook = String(process.env.GOOGLE_SHEETS_WEBHOOK_URL || '').trim();
+    const envSecret = String(process.env.GOOGLE_SHEETS_WEBHOOK_SECRET || '').trim();
+
+    const spreadsheetId = this.storedConfig.spreadsheetId || envSheetId;
+    const spreadsheetUrl =
+      this.storedConfig.spreadsheetUrl ||
+      (spreadsheetId ? `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit` : '');
+
+    return {
+      spreadsheetId,
+      spreadsheetUrl,
+      tabName: this.storedConfig.tabName || envTab || 'Student Logins',
+      webhookUrl: this.storedConfig.webhookUrl || (isValidAppsScriptWebhookUrl(envWebhook) ? envWebhook : ''),
+      webhookSecret: this.storedConfig.webhookSecret || envSecret,
+      updatedAt: this.storedConfig.updatedAt,
+      updatedBy: this.storedConfig.updatedBy,
+    };
+  }
+
+  public getSanitizedConfig(): SanitizedLoginSheetsConfig {
+    const raw = this.getRawConfig();
+    let webhookHost = '';
+    if (raw.webhookUrl) {
+      try {
+        webhookHost = new URL(raw.webhookUrl).hostname;
+      } catch {
+        webhookHost = '';
+      }
+    }
+    return {
+      spreadsheetId: raw.spreadsheetId,
+      spreadsheetUrl: raw.spreadsheetUrl,
+      tabName: raw.tabName,
+      webhookConfigured: Boolean(raw.webhookUrl),
+      webhookHost,
+      webhookSecretConfigured: Boolean(raw.webhookSecret),
+      envWebhookActive: Boolean(
+        !this.storedConfig.webhookUrl &&
+          process.env.GOOGLE_SHEETS_WEBHOOK_URL &&
+          isValidAppsScriptWebhookUrl(process.env.GOOGLE_SHEETS_WEBHOOK_URL)
+      ),
+      envSheetActive: Boolean(
+        !this.storedConfig.spreadsheetId &&
+          extractSpreadsheetId(process.env.STUDENT_LOGIN_SHEET_ID || '')
+      ),
+      updatedAt: raw.updatedAt,
+      updatedBy: raw.updatedBy,
+    };
+  }
+
+  public updateConfig(
+    updates: {
+      sheetUrlOrId?: string;
+      tabName?: string;
+      webhookUrl?: string;
+      webhookSecret?: string;
+      clearWebhook?: boolean;
+      clearSheet?: boolean;
+    },
+    actorEmail: string
+  ): { config?: SanitizedLoginSheetsConfig; error?: string } {
+    const next: LoginSheetsConfig = { ...this.storedConfig };
+
+    if (updates.clearSheet) {
+      next.spreadsheetId = '';
+      next.spreadsheetUrl = '';
+    } else if (typeof updates.sheetUrlOrId === 'string' && updates.sheetUrlOrId.trim()) {
+      const sheetId = extractSpreadsheetId(updates.sheetUrlOrId);
+      if (!sheetId) {
+        return {
+          error: 'Please enter a valid Google Sheets URL or Spreadsheet ID.',
+        };
+      }
+      next.spreadsheetId = sheetId;
+      next.spreadsheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
+    }
+
+    if (typeof updates.tabName === 'string' && updates.tabName.trim()) {
+      const cleanTab = updates.tabName.trim().replace(/[\\/?*[\]:]/g, '').slice(0, 60);
+      if (cleanTab) next.tabName = cleanTab;
+    }
+
+    if (updates.clearWebhook) {
+      next.webhookUrl = '';
+      next.webhookSecret = '';
+    } else {
+      if (typeof updates.webhookUrl === 'string' && updates.webhookUrl.trim()) {
+        if (!isValidAppsScriptWebhookUrl(updates.webhookUrl)) {
+          return {
+            error:
+              'Webhook URL must be a valid Google Apps Script deployment URL (https://script.google.com/macros/s/.../exec).',
+          };
+        }
+        next.webhookUrl = updates.webhookUrl.trim();
+      }
+      if (typeof updates.webhookSecret === 'string' && updates.webhookSecret.trim()) {
+        next.webhookSecret = updates.webhookSecret.trim().slice(0, 200);
+      }
+    }
+
+    next.updatedAt = new Date().toISOString();
+    next.updatedBy = actorEmail;
+
+    this.storedConfig = next;
+    this.persistConfig();
+    return { config: this.getSanitizedConfig() };
+  }
+
+  /**
+   * Append a new successful student login record.
+   * Deduplicates rapid repeated requests from the same student within 15 seconds.
+   */
+  public recordSuccessfulStudentLogin(params: {
+    studentId: string;
+    studentName: string;
+    grade?: string;
+    email: string;
+  }): { record: StudentLoginRecord; isDuplicate: boolean } {
+    const now = new Date();
+    const nowMs = now.getTime();
+
+    const recentMatch = this.records.find(
+      (r) =>
+        r.studentId === params.studentId &&
+        nowMs - new Date(r.timestamp).getTime() < DEDUP_WINDOW_MS
+    );
+
+    if (recentMatch) {
+      return { record: recentMatch, isDuplicate: true };
+    }
+
+    const { loginDate, loginTime } = formatDateAndTime(now);
+    const record: StudentLoginRecord = {
+      id: `login-${nowMs}-${crypto.randomBytes(4).toString('hex')}`,
+      studentId: String(params.studentId).slice(0, 120),
+      studentName: String(params.studentName || 'Student').trim().slice(0, 100),
+      grade: String(params.grade || 'Class 5').trim().slice(0, 32),
+      email: String(params.email || '').trim().toLowerCase().slice(0, 160),
+      loginDate,
+      loginTime,
+      timestamp: now.toISOString(),
+      status: 'Successful',
+      sheetSyncStatus: 'PENDING',
+    };
+
+    // Store latest first
+    this.records.unshift(record);
+    // Keep up to 5000 login records in local DB without dropping older ones prematurely
+    if (this.records.length > 5000) {
+      this.records.pop();
+    }
+    this.persistRecords();
+    return { record, isDuplicate: false };
+  }
+
+  public listRecords(filters?: {
+    search?: string;
+    date?: string;
+    limit?: number;
+  }): {
+    records: StudentLoginRecord[];
+    stats: { total: number; synced: number; pending: number; failed: number };
+  } {
+    const stats = {
+      total: this.records.length,
+      synced: this.records.filter((r) => r.sheetSyncStatus === 'SYNCED').length,
+      pending: this.records.filter((r) => r.sheetSyncStatus === 'PENDING').length,
+      failed: this.records.filter((r) => r.sheetSyncStatus === 'FAILED').length,
+    };
+
+    let filtered = this.records;
+
+    if (filters?.date && /^\d{4}-\d{2}-\d{2}$/.test(filters.date)) {
+      filtered = filtered.filter((r) => r.loginDate === filters.date);
+    }
+
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (r) =>
+          r.studentName.toLowerCase().includes(q) ||
+          r.studentId.toLowerCase().includes(q) ||
+          r.email.toLowerCase().includes(q) ||
+          r.grade.toLowerCase().includes(q)
+      );
+    }
+
+    const max = Math.min(Math.max(Number(filters?.limit) || 200, 1), 1000);
+    return {
+      records: filtered.slice(0, max),
+      stats,
+    };
+  }
+
+  public getUnsyncedRecords(): StudentLoginRecord[] {
+    // Reverse so oldest unsynced logins are appended chronologically
+    return this.records
+      .filter((r) => r.sheetSyncStatus !== 'SYNCED')
+      .slice()
+      .reverse();
+  }
+
+  public markSyncStatus(ids: string[], status: SheetSyncStatus, error?: string) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const nowIso = new Date().toISOString();
+    let changed = false;
+
+    for (const rec of this.records) {
+      if (idSet.has(rec.id)) {
+        rec.sheetSyncStatus = status;
+        if (status === 'SYNCED') {
+          rec.syncedAt = nowIso;
+          rec.sheetSyncError = undefined;
+        } else if (error) {
+          rec.sheetSyncError = error.slice(0, 240);
+        }
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.persistRecords();
+    }
+  }
+}
+
+export const loginActivityStore = new LoginActivityStore();
+
+/**
+ * Push a single successful student login row to the configured Google Apps Script Web App.
+ * Runs server-side only; failures never throw or break student authentication.
+ */
+export async function pushLoginRecordToWebhook(record: StudentLoginRecord): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const config = loginActivityStore.getRawConfig();
+  if (!config.webhookUrl || !isValidAppsScriptWebhookUrl(config.webhookUrl)) {
+    return { ok: false, error: 'Webhook not configured' };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+
+  try {
+    const response = await fetch(config.webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        action: 'appendLogin',
+        secret: config.webhookSecret || undefined,
+        tabName: config.tabName || 'Student Logins',
+        eventId: record.id,
+        row: toSheetRow(record),
+      }),
+    });
+
+    const text = await response.text().catch(() => '');
+    let parsed: any = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+
+    if (!response.ok || parsed?.ok === false) {
+      const errMsg = parsed?.error || `Google Sheets webhook responded with HTTP ${response.status}`;
+      loginActivityStore.markSyncStatus([record.id], 'FAILED', errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    loginActivityStore.markSyncStatus([record.id], 'SYNCED');
+    return { ok: true };
+  } catch (err: any) {
+    const errMsg =
+      err?.name === 'AbortError'
+        ? 'Google Sheets webhook timed out'
+        : err?.message || 'Could not reach Google Sheets webhook';
+    loginActivityStore.markSyncStatus([record.id], 'FAILED', errMsg);
+    return { ok: false, error: errMsg };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function buildAppsScriptTemplate(tabName: string): string {
+  const safeTab = String(tabName || 'Student Logins').replace(/['\\]/g, '').slice(0, 60);
+  return `// Google Apps Script Web App for Foundation Gap Student Login Tracking
+// 1. Open your EXISTING Google Sheet -> Extensions -> Apps Script
+// 2. Replace Code.gs with this script and optionally set WEBHOOK_SECRET below
+// 3. Click Deploy -> New deployment -> Web app
+//    - Execute as: Me (Teacher account)
+//    - Who has access: Anyone
+// 4. Copy the Web App URL (ending in /exec) into the Teacher Dashboard or GOOGLE_SHEETS_WEBHOOK_URL secret.
+
+var DEFAULT_TAB = '${safeTab}';
+var WEBHOOK_SECRET = ''; // Optional: match GOOGLE_SHEETS_WEBHOOK_SECRET in your server settings
+var HEADERS = ['Student ID', 'Student Name', 'Class', 'Student Email', 'Login Date', 'Login Time', 'Login Status'];
+
+function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents || '{}');
+    if (WEBHOOK_SECRET && payload.secret !== WEBHOOK_SECRET) {
+      return jsonOut({ ok: false, error: 'Unauthorized secret' });
+    }
+    if (payload.action === 'ping') {
+      return jsonOut({ ok: true, status: 'connected' });
+    }
+    var sheetName = payload.tabName || DEFAULT_TAB;
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      sheet = ss.insertSheet(sheetName);
+    }
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow(HEADERS);
+      sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
+      sheet.setFrozenRows(1);
+    }
+    // Simple duplicate check using PropertiesService (last 100 event IDs)
+    if (payload.eventId) {
+      var props = PropertiesService.getScriptProperties();
+      var seen = JSON.parse(props.getProperty('SEEN_IDS') || '[]');
+      if (seen.indexOf(payload.eventId) !== -1) {
+        return jsonOut({ ok: true, duplicate: true });
+      }
+      seen.push(payload.eventId);
+      if (seen.length > 100) seen = seen.slice(seen.length - 100);
+      props.setProperty('SEEN_IDS', JSON.stringify(seen));
+    }
+    if (Array.isArray(payload.row) && payload.row.length > 0) {
+      sheet.appendRow(payload.row);
+    }
+    return jsonOut({ ok: true, appended: true });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err) });
+  }
+}
+
+function jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
+}

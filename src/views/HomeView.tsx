@@ -2,6 +2,8 @@ import React from 'react';
 import { Student, StudentSkill, SubjectType } from '../types';
 import { getSkillsForSubject, FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
+import { puzzleStreakService } from '../services/puzzleStreakService';
+import { DailyLeaderboard } from '../components/DailyLeaderboard';
 
 interface HomeViewProps {
   student: Student;
@@ -44,6 +46,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
       onSwitchSubject(subject);
     }
   };
+
+  const puzzleStreak = puzzleStreakService.getStreakData(student.id);
 
   return (
     <div className="flex-1 w-full max-w-5xl mx-auto px-4 md:px-8 py-6 pb-28 flex flex-col gap-6">
@@ -261,7 +265,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="relative z-10">
             <div className="flex items-center gap-2 mb-1.5 flex-wrap">
               <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[11px] uppercase tracking-wider">
-                🧩 New Feature
+                🧩 Math Puzzles
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-orange-500/30 text-amber-300 border border-orange-400/40 text-[11px] font-black flex items-center gap-1">
+                <span>🔥</span>
+                <span>{puzzleStreak.currentStreak} Day Streak</span>
               </span>
               <span className="px-2 py-0.5 rounded-md bg-white/20 text-white text-xs font-semibold">
                 Basic ➔ Intermediate ➔ Advance ➔ Master
@@ -289,6 +297,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <span className="material-symbols-outlined text-base">extension</span>
             </button>
           </div>
+        </div>
+
+        {/* Social Classroom Daily Leaderboard (Col 12) */}
+        <div className="lg:col-span-12">
+          <DailyLeaderboard student={student} onNavigateTab={onNavigateTab} />
         </div>
 
         {/* Bento Full-Width Learning Path Node Bar (Col 12) */}
