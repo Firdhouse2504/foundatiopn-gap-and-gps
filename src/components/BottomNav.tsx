@@ -23,33 +23,36 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     if (onSelectTab) onSelectTab(tab);
   };
 
-  const tabs: { id: NavigationTab; label: string; emoji: string; icon: string }[] = [
-    { id: 'HOME', label: 'Home', emoji: '🏠', icon: 'home' },
-    { id: 'LEARN', label: 'Learn', emoji: '📖', icon: 'school' },
-    { id: 'PRACTICE', label: 'Practice', emoji: '✏️', icon: 'psychology' },
-    { id: 'PUZZLES', label: 'Puzzles', emoji: '🧩', icon: 'extension' },
-    { id: 'JOURNEY', label: 'Journey', emoji: '🗺️', icon: 'map' },
-    { id: 'PROFILE', label: 'Profile', emoji: '👤', icon: 'person' },
+  const tabs: { id: NavigationTab; label: string; shortLabel: string; emoji: string }[] = [
+    { id: 'HOME', label: 'Home', shortLabel: 'Home', emoji: '🏠' },
+    { id: 'LEARN', label: 'Learn', shortLabel: 'Learn', emoji: '📖' },
+    { id: 'PRACTICE', label: 'Practice', shortLabel: 'Practice', emoji: '✏️' },
+    { id: 'PUZZLES', label: 'Maths Puzzles', shortLabel: 'Puzzles', emoji: '🧩' },
+    { id: 'JOURNEY', label: 'My Progress', shortLabel: 'Progress', emoji: '⭐' },
+    { id: 'PROFILE', label: 'My Profile', shortLabel: 'Profile', emoji: '😊' },
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 sm:px-12 py-2.5 shadow-sm max-w-4xl mx-auto md:rounded-t-3xl pb-safe">
-      <div className="flex justify-between items-center max-w-2xl mx-auto">
+    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-blue-100 px-2 sm:px-6 py-2 shadow-lg max-w-4xl mx-auto md:rounded-t-3xl pb-safe">
+      <div className="flex justify-between items-center max-w-3xl mx-auto gap-1">
         {tabs.map((tab) => {
           const isActive = selectedTab === tab.id;
           return (
             <button
               key={tab.id}
               onClick={() => handleTabClick(tab.id)}
-              className={`flex flex-col items-center space-y-0.5 py-1 px-3 rounded-2xl transition-all duration-150 ${
+              className={`flex-1 flex flex-col items-center space-y-0.5 py-1.5 px-1 sm:px-2 rounded-2xl transition-all duration-150 cursor-pointer ${
                 isActive
-                  ? 'text-blue-600 bg-blue-50/80 font-black scale-105'
-                  : 'text-slate-400 hover:text-slate-600 hover:bg-slate-50 font-bold'
+                  ? 'text-blue-700 bg-blue-100/80 font-black scale-[1.03]'
+                  : 'text-slate-500 hover:text-blue-600 hover:bg-slate-50 font-bold'
               }`}
               aria-label={tab.label}
             >
               <span className="text-xl sm:text-2xl leading-none">{tab.emoji}</span>
-              <span className="text-[10px] font-black uppercase tracking-widest">
+              <span className="text-[10px] sm:text-[11px] font-bold tracking-tight whitespace-nowrap sm:hidden">
+                {tab.shortLabel}
+              </span>
+              <span className="text-[11px] font-bold tracking-tight whitespace-nowrap hidden sm:inline">
                 {tab.label}
               </span>
             </button>

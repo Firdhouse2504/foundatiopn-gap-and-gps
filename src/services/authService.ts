@@ -215,6 +215,42 @@ class AuthService {
     if (!res.ok) throw new Error(res.data?.error || 'Could not link parent to student.');
   }
 
+  public async unlinkParentFromStudent(parentId: string, studentId: string): Promise<void> {
+    const res = await authFetch('/api/auth/admin/unlink-parent', {
+      method: 'POST',
+      body: JSON.stringify({ parentId, studentId }),
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not unlink student.');
+  }
+
+  public async getTeacherLinkRequests(): Promise<any[]> {
+    const res = await authFetch('/api/teacher/link-requests');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load link requests.');
+    return res.data?.requests || [];
+  }
+
+  public async approveLinkRequest(requestId: string): Promise<any> {
+    const res = await authFetch(`/api/teacher/link-requests/${encodeURIComponent(requestId)}/approve`, {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not approve link request.');
+    return res.data;
+  }
+
+  public async declineLinkRequest(requestId: string): Promise<any> {
+    const res = await authFetch(`/api/teacher/link-requests/${encodeURIComponent(requestId)}/decline`, {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not decline link request.');
+    return res.data;
+  }
+
+  public async getTeacherDashboard(): Promise<any> {
+    const res = await authFetch('/api/teacher/dashboard');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load classroom data.');
+    return res.data;
+  }
+
   // Parent endpoints
   public async getParentChildren(): Promise<any[]> {
     const res = await authFetch('/api/parent/children');
@@ -222,13 +258,24 @@ class AuthService {
     return res.data?.children || [];
   }
 
-  public async parentLinkChildByEmail(studentEmail: string): Promise<any> {
+  public async getParentLinkRequests(): Promise<any[]> {
+    const res = await authFetch('/api/parent/link-requests');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load your link requests.');
+    return res.data?.requests || [];
+  }
+
+  public async parentLinkChildByEmail(studentEmail: string): Promise<{ message: string; pendingApproval: boolean }> {
     const res = await authFetch('/api/parent/link-child', {
       method: 'POST',
       body: JSON.stringify({ studentEmail }),
     });
-    if (!res.ok) throw new Error(res.data?.error || 'Could not find a student with that email.');
-    return res.data;
+    if (!res.ok) throw new Error(res.data?.error || 'Could not submit link request.');
+    return {
+      pendingApproval: Boolean(res.data?.pendingApproval),
+      message:
+        res.data?.message ||
+        'Your request has been submitted for Class Teacher verification and approval.',
+    };
   }
 }
 

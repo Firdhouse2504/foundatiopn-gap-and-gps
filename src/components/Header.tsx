@@ -77,7 +77,7 @@ export const Header: React.FC<HeaderProps> = ({
             }`}
           >
             <span>🔢</span>
-            <span className="hidden sm:inline">Math</span>
+            <span className="hidden sm:inline">Maths</span>
           </button>
 
           <button
@@ -89,8 +89,8 @@ export const Header: React.FC<HeaderProps> = ({
             }`}
           >
             <span>📖</span>
-            <span className="hidden sm:inline">English Grammar</span>
-            <span className="sm:hidden">Grammar</span>
+            <span className="hidden sm:inline">English</span>
+            <span className="sm:hidden">English</span>
           </button>
         </div>
       )}
@@ -102,11 +102,11 @@ export const Header: React.FC<HeaderProps> = ({
           <div
             id="header-credit-points"
             className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-amber-50 to-yellow-50 hover:from-amber-100 hover:to-yellow-100 border border-amber-200/80 rounded-xl text-xs font-black text-amber-900 shadow-xs transition-all cursor-default"
-            title="Credit Points: Earn points each time you get a correct answer!"
+            title="Your learning points!"
           >
-            <span className="text-sm sm:text-base leading-none">🪙</span>
-            <span className="font-black text-slate-900">{student?.creditPoints ?? 120}</span>
-            <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wide hidden md:inline">Credits</span>
+            <span className="text-sm sm:text-base leading-none">⭐</span>
+            <span className="font-black text-slate-900">{student?.creditPoints ?? 0}</span>
+            <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wide hidden md:inline">Points</span>
           </div>
         )}
 

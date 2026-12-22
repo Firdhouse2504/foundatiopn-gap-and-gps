@@ -25,21 +25,21 @@ const ROLE_META: Record<
     badge: 'bg-blue-100 text-blue-800 border-blue-200',
     accent: 'bg-[#005da7] hover:bg-[#004883] border-[#003460]',
     ring: 'focus:border-[#005da7]',
-    description: 'Access your personal learning path, practice exercises, and math puzzles.',
+    description: 'Open your fun learning path, practice quizzes, and Maths puzzles.',
   },
   PARENT: {
     icon: '👨‍👩‍👧',
     badge: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-    accent: 'bg-emerald-600 hover:bg-emerald-700 border-emerald-900',
+    accent: 'bg-emerald-600 hover:bg-emerald-700 border-emerald-800',
     ring: 'focus:border-emerald-600',
-    description: 'Monitor your linked child’s mastery progress and weekly home activities.',
+    description: 'Check your child’s progress, activity, and simple home support tips.',
   },
   TEACHER: {
     icon: '👩‍🏫',
-    badge: 'bg-amber-100 text-amber-900 border-amber-300',
-    accent: 'bg-amber-600 hover:bg-amber-700 border-amber-900',
-    ring: 'focus:border-amber-600',
-    description: 'Manage class analytics, live data collection, and account approvals.',
+    badge: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+    accent: 'bg-indigo-600 hover:bg-indigo-700 border-indigo-900',
+    ring: 'focus:border-indigo-600',
+    description: 'Manage your class, learning gaps, login logs, and approvals.',
   },
 };
 
@@ -367,15 +367,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Child's Registered Student Email <span className="text-slate-400 normal-case">(optional)</span>
+                    Child's Student Email or ID <span className="text-slate-400 normal-case">(optional)</span>
                   </label>
                   <input
-                    type="email"
+                    type="text"
                     value={studentEmail}
                     onChange={(e) => setStudentEmail(e.target.value)}
                     placeholder="student@example.com"
                     className="w-full px-4 py-2.5 bg-[#f8f9ff] border-2 border-[#dbe9ff] rounded-2xl text-sm font-medium text-slate-900 focus:outline-none focus:border-emerald-600"
                   />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Submits a link request for Class Teacher verification and approval before child data is shared.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">

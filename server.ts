@@ -349,14 +349,10 @@ async function startServer() {
       }
     }
 
-    // Optional student email for Parent registration linking
-    const linkedStudentIds: string[] = [];
-    if (role === 'PARENT' && req.body?.studentEmail) {
-      const targetStudent = authStore.getUserByEmail(String(req.body.studentEmail));
-      if (targetStudent && targetStudent.role === 'STUDENT') {
-        linkedStudentIds.push(targetStudent.id);
-      }
-    }
+    // Do NOT auto-link a Parent simply by knowing a student's email.
+    // Instead, queue a teacher-approved link request after account creation.
+    const requestedStudentEmail =
+      role === 'PARENT' && req.body?.studentEmail ? String(req.body.studentEmail).trim() : '';
 
     const result = authStore.createUser({
       name: req.body?.name,
@@ -366,12 +362,17 @@ async function startServer() {
       status,
       grade: role === 'STUDENT' ? grade : undefined,
       language,
-      linkedStudentIds,
+      linkedStudentIds: [],
       approvedBy,
     });
 
     if (result.error || !result.user) {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed.' });
+    }
+
+    // Queue pending teacher-approved link request if Parent supplied a child email
+    if (role === 'PARENT' && requestedStudentEmail) {
+      authStore.createParentLinkRequest(result.user.id, requestedStudentEmail);
     }
 
     // Create initial StudentStateRecord for new students so backend tracks them cleanly
@@ -382,10 +383,10 @@ async function startServer() {
         grade: result.user.grade || 'Class 5',
         language: result.user.language || 'English',
         activeSkillId: 'num-rec',
-        creditPoints: 50,
+        creditPoints: 0,
         completedActivitiesCount: 0,
         skills: {},
-        lastActive: 'Just now',
+        lastActive: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
       persistAppData();
@@ -593,10 +594,10 @@ async function startServer() {
         grade: result.user.grade || 'Class 5',
         language: result.user.language || 'English',
         activeSkillId: 'num-rec',
-        creditPoints: 50,
+        creditPoints: 0,
         completedActivitiesCount: 0,
         skills: {},
-        lastActive: 'Just now',
+        lastActive: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
       persistAppData();
@@ -619,8 +620,136 @@ async function startServer() {
   });
 
   // ==========================================
-  // PARENT-ONLY DATA API
+  // PARENT-ONLY DATA API (Strictly verified linked children only)
   // ==========================================
+
+  const MATH_SKILL_IDS = new Set([
+    'num-rec',
+    'counting',
+    'num-comp',
+    'place-val',
+    'addition',
+    'subtraction',
+    'multiplication',
+    'division',
+  ]);
+  const ENGLISH_SKILL_IDS = new Set([
+    'nouns-pronouns',
+    'articles-plurals',
+    'adjectives',
+    'verbs-tenses',
+    'prepositions',
+    'sentence-building',
+    'conjunctions',
+    'adverbs-comparison',
+    'punctuation-dialogue',
+  ]);
+
+  const computeStudentSummary = (stuUser: SafeUser) => {
+    const record = studentRecords[stuUser.id] || null;
+    const attempts = collectedAttempts.filter((a) => a.studentId === stuUser.id);
+    const events = collectedEvents.filter((e) => e.studentId === stuUser.id);
+    const skillsMap: Record<string, any> = record?.skills && typeof record.skills === 'object' ? record.skills : {};
+    const skillEntries = Object.values(skillsMap);
+
+    const mathEntries = skillEntries.filter((s: any) => MATH_SKILL_IDS.has(s?.skillId));
+    const engEntries = skillEntries.filter((s: any) => ENGLISH_SKILL_IDS.has(s?.skillId));
+
+    const avgMastery = (entries: any[]) => {
+      if (entries.length === 0) return 0;
+      const sum = entries.reduce((acc, s) => acc + (Number(s?.masteryScore) || 0), 0);
+      return Math.round(sum / entries.length);
+    };
+
+    const masteredSkillIds = skillEntries
+      .filter((s: any) => s?.status === 'MASTERED')
+      .map((s: any) => String(s.skillId));
+    const needsSupportSkillIds = skillEntries
+      .filter((s: any) => s?.status === 'NEEDS_SUPPORT' || (Number(s?.attemptsCount) >= 2 && Number(s?.masteryScore) < 50))
+      .map((s: any) => String(s.skillId));
+
+    const totalAttempts = attempts.length;
+    const correctCount = attempts.filter((a) => a.isCorrect).length;
+    const mathAttempts = attempts.filter((a) => MATH_SKILL_IDS.has(a.skillId));
+    const mathCorrect = mathAttempts.filter((a) => a.isCorrect).length;
+    const engAttempts = attempts.filter((a) => ENGLISH_SKILL_IDS.has(a.skillId));
+    const engCorrect = engAttempts.filter((a) => a.isCorrect).length;
+
+    const totalTimeMs = attempts.reduce((sum, a) => sum + (Number(a.timeSpentMs) || 0), 0);
+    const lessonEvents = events.filter(
+      (e) => e.eventType === 'LESSON_COMPLETED' || e.eventType === 'SKILL_MASTERED'
+    );
+    const loginEvents = loginActivityStore.listRecords({ search: stuUser.id, limit: 100 }).records.filter(
+      (r) => r.studentId === stuUser.id
+    );
+
+    const completedLessonsCount = Math.max(
+      Number(record?.completedActivitiesCount) || 0,
+      lessonEvents.length
+    );
+
+    const mathProgress =
+      mathEntries.length > 0
+        ? avgMastery(mathEntries)
+        : mathAttempts.length > 0
+        ? Math.round((mathCorrect / mathAttempts.length) * 100)
+        : 0;
+    const englishProgress =
+      engEntries.length > 0
+        ? avgMastery(engEntries)
+        : engAttempts.length > 0
+        ? Math.round((engCorrect / engAttempts.length) * 100)
+        : 0;
+    const overallProgress =
+      skillEntries.length > 0
+        ? avgMastery(skillEntries)
+        : totalAttempts > 0
+        ? Math.round((correctCount / totalAttempts) * 100)
+        : 0;
+
+    const accuracyRate = totalAttempts > 0 ? Math.round((correctCount / totalAttempts) * 100) : 0;
+    const needsSupport =
+      needsSupportSkillIds.length > 0 || (totalAttempts >= 3 && accuracyRate < 55);
+
+    const lastActivityTs =
+      attempts[0]?.timestamp || events[0]?.timestamp || loginEvents[0]?.timestamp || record?.updatedAt || stuUser.updatedAt;
+    const isActive =
+      totalAttempts > 0 ||
+      events.length > 0 ||
+      loginEvents.length > 0 ||
+      (Number(record?.completedActivitiesCount) || 0) > 0;
+
+    return {
+      id: stuUser.id,
+      name: stuUser.name,
+      email: stuUser.email,
+      grade: stuUser.grade || 'Class 5',
+      language: stuUser.language || 'English',
+      creditPoints: Number(record?.creditPoints) || 0,
+      completedLessonsCount,
+      learningTimeMinutes: Math.max(0, Math.round(totalTimeMs / 60000)),
+      overallProgress,
+      mathProgress,
+      englishProgress,
+      mathAccuracy: mathAttempts.length > 0 ? Math.round((mathCorrect / mathAttempts.length) * 100) : null,
+      englishAccuracy: engAttempts.length > 0 ? Math.round((engCorrect / engAttempts.length) * 100) : null,
+      masteredSkillIds,
+      needsSupportSkillIds,
+      activeSkillId: record?.activeSkillId || '',
+      needsSupport,
+      isActive,
+      lastActiveAt: lastActivityTs,
+      sessionCount: loginEvents.length,
+      metrics: {
+        totalAttempts,
+        correctCount,
+        accuracyRate,
+      },
+      record,
+      recentAttempts: attempts.slice(0, 12),
+      recentEvents: events.slice(0, 12),
+    };
+  };
 
   app.get('/api/parent/children', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
     const parent = authStore.getUserById(req.authUser!.id);
@@ -630,34 +759,206 @@ async function startServer() {
       .map((studentId) => {
         const stuUser = authStore.getUserById(studentId);
         if (!stuUser || stuUser.role !== 'STUDENT') return null;
-        const record = studentRecords[studentId];
-        const attempts = collectedAttempts.filter((a) => a.studentId === studentId);
-        const correctCount = attempts.filter((a) => a.isCorrect).length;
-        return {
+        return computeStudentSummary({
           id: stuUser.id,
           name: stuUser.name,
           email: stuUser.email,
-          grade: stuUser.grade || 'Class 5',
-          language: stuUser.language || 'English',
-          record: record || null,
-          metrics: {
-            totalAttempts: attempts.length,
-            correctCount,
-            accuracyRate: attempts.length > 0 ? Math.round((correctCount / attempts.length) * 100) : 0,
-          },
-          recentAttempts: attempts.slice(0, 10),
-        };
+          role: stuUser.role,
+          status: stuUser.status,
+          grade: stuUser.grade,
+          language: stuUser.language,
+          linkedStudentIds: stuUser.linkedStudentIds,
+          createdAt: stuUser.createdAt,
+          updatedAt: stuUser.updatedAt,
+        });
       })
       .filter(Boolean);
 
     return res.json({ children });
   });
 
-  // Allow a Parent to link their child using the child's registered Student email
+  // View own link requests (never leaks unauthorized student names/emails)
+  app.get('/api/parent/link-requests', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
+    return res.json({
+      requests: authStore.listLinkRequestsForParent(req.authUser!.id),
+    });
+  });
+
+  // Submit a teacher-approved child link request (NO instant linking by email)
   app.post('/api/parent/link-child', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
-    const result = authStore.linkParentToStudent(req.authUser!.id, String(req.body?.studentEmail || ''));
-    if (result.error) return res.status(404).json({ error: result.error });
-    return res.json({ success: true, parent: result.parent, student: result.student });
+    const identifier = String(req.body?.studentEmail || req.body?.studentEmailOrId || '').trim();
+    const result = authStore.createParentLinkRequest(req.authUser!.id, identifier);
+    if (result.error) return res.status(400).json({ error: result.error });
+    // Always return a generic non-enumerating confirmation message
+    return res.status(202).json({
+      success: true,
+      pendingApproval: true,
+      message:
+        'Your request to link this child account has been sent to the Class Teacher for verification and approval.',
+    });
+  });
+
+  // ==========================================
+  // TEACHER-ONLY LINK REQUEST & REAL CLASSROOM DASHBOARD APIs
+  // ==========================================
+
+  app.get('/api/teacher/link-requests', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+    return res.json({ requests: authStore.listAllLinkRequests() });
+  });
+
+  app.post(
+    '/api/teacher/link-requests/:id/approve',
+    requireRole('TEACHER'),
+    (req: AuthedRequest, res: Response) => {
+      const result = authStore.approveLinkRequest(req.params.id, req.authUser!.email);
+      if (result.error) return res.status(400).json({ error: result.error });
+      return res.json({
+        success: true,
+        request: result.request,
+        parent: result.parent,
+        student: result.student,
+      });
+    }
+  );
+
+  app.post(
+    '/api/teacher/link-requests/:id/decline',
+    requireRole('TEACHER'),
+    (req: AuthedRequest, res: Response) => {
+      const result = authStore.declineLinkRequest(req.params.id, req.authUser!.email);
+      if (result.error) return res.status(400).json({ error: result.error });
+      return res.json({ success: true, request: result.request });
+    }
+  );
+
+  // Real-data Teacher Classroom Dashboard (zero hardcoded students or demo stats)
+  app.get('/api/teacher/dashboard', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+    const allStudents = authStore.listStudents();
+    const studentSummaries = allStudents.map(computeStudentSummary);
+
+    const activeStudents = studentSummaries.filter((s) => s.isActive).length;
+    const studentsNeedingSupport = studentSummaries.filter((s) => s.needsSupport).length;
+    const overallProgressPercent =
+      studentSummaries.length > 0
+        ? Math.round(
+            studentSummaries.reduce((acc, s) => acc + s.overallProgress, 0) /
+              studentSummaries.length
+          )
+        : 0;
+
+    const mathAttemptsAll = collectedAttempts.filter((a) => MATH_SKILL_IDS.has(a.skillId));
+    const mathCorrectAll = mathAttemptsAll.filter((a) => a.isCorrect).length;
+    const englishAttemptsAll = collectedAttempts.filter((a) => ENGLISH_SKILL_IDS.has(a.skillId));
+    const englishCorrectAll = englishAttemptsAll.filter((a) => a.isCorrect).length;
+
+    const mathPerformancePercent =
+      mathAttemptsAll.length > 0 ? Math.round((mathCorrectAll / mathAttemptsAll.length) * 100) : 0;
+    const englishPerformancePercent =
+      englishAttemptsAll.length > 0
+        ? Math.round((englishCorrectAll / englishAttemptsAll.length) * 100)
+        : 0;
+
+    // Real Learning Gap Analysis computed purely from actual student records & attempts
+    const gapMap: Record<
+      string,
+      {
+        skillId: string;
+        subject: 'MATH' | 'ENGLISH';
+        totalAttempts: number;
+        correctAttempts: number;
+        affectedStudentIds: Set<string>;
+        affectedStudents: Array<{ id: string; name: string; grade: string }>;
+      }
+    > = {};
+
+    const ensureGapEntry = (skillId: string) => {
+      if (!gapMap[skillId]) {
+        gapMap[skillId] = {
+          skillId,
+          subject: ENGLISH_SKILL_IDS.has(skillId) ? 'ENGLISH' : 'MATH',
+          totalAttempts: 0,
+          correctAttempts: 0,
+          affectedStudentIds: new Set<string>(),
+          affectedStudents: [],
+        };
+      }
+      return gapMap[skillId];
+    };
+
+    const studentById = new Map(studentSummaries.map((s) => [s.id, s]));
+
+    for (const att of collectedAttempts) {
+      if (!att.skillId) continue;
+      const entry = ensureGapEntry(att.skillId);
+      entry.totalAttempts += 1;
+      if (att.isCorrect) entry.correctAttempts += 1;
+      if (!att.isCorrect && !entry.affectedStudentIds.has(att.studentId)) {
+        const stu = studentById.get(att.studentId);
+        if (stu) {
+          entry.affectedStudentIds.add(stu.id);
+          entry.affectedStudents.push({ id: stu.id, name: stu.name, grade: stu.grade });
+        }
+      }
+    }
+
+    for (const stu of studentSummaries) {
+      for (const skillId of stu.needsSupportSkillIds) {
+        const entry = ensureGapEntry(skillId);
+        if (!entry.affectedStudentIds.has(stu.id)) {
+          entry.affectedStudentIds.add(stu.id);
+          entry.affectedStudents.push({ id: stu.id, name: stu.name, grade: stu.grade });
+        }
+      }
+    }
+
+    const skillBreakdown = Object.values(gapMap)
+      .map((entry) => {
+        const accuracyPercent =
+          entry.totalAttempts > 0
+            ? Math.round((entry.correctAttempts / entry.totalAttempts) * 100)
+            : 0;
+        return {
+          skillId: entry.skillId,
+          subject: entry.subject,
+          totalAttempts: entry.totalAttempts,
+          correctAttempts: entry.correctAttempts,
+          accuracyPercent,
+          affectedStudents: entry.affectedStudents,
+          needsAttention: entry.affectedStudents.length > 0 || (entry.totalAttempts >= 2 && accuracyPercent < 65),
+        };
+      })
+      .sort((a, b) => b.affectedStudents.length - a.affectedStudents.length || a.accuracyPercent - b.accuracyPercent);
+
+    const masteredTotals: Record<string, number> = {};
+    for (const stu of studentSummaries) {
+      for (const sid of stu.masteredSkillIds) {
+        masteredTotals[sid] = (masteredTotals[sid] || 0) + 1;
+      }
+    }
+
+    return res.json({
+      summary: {
+        totalRegisteredStudents: allStudents.length,
+        activeStudents,
+        studentsNeedingSupport,
+        overallProgressPercent,
+        mathPerformancePercent,
+        englishPerformancePercent,
+        totalAttempts: collectedAttempts.length,
+        mathAttemptsCount: mathAttemptsAll.length,
+        englishAttemptsCount: englishAttemptsAll.length,
+      },
+      students: studentSummaries,
+      learningGaps: skillBreakdown.filter((g) => g.needsAttention),
+      allSkillStats: skillBreakdown,
+      masteredSkillCounts: Object.entries(masteredTotals)
+        .map(([skillId, count]) => ({
+          skillId,
+          subject: ENGLISH_SKILL_IDS.has(skillId) ? 'ENGLISH' : 'MATH',
+          count,
+        }))
+        .sort((a, b) => b.count - a.count),
+    });
   });
 
   // ==========================================
@@ -759,6 +1060,51 @@ async function startServer() {
       } finally {
         clearTimeout(timeout);
       }
+    }
+  );
+
+  // Retry failed or pending student login rows through the configured automatic webhook
+  app.post(
+    '/api/teacher/login-activity/retry-failed',
+    requireRole('TEACHER'),
+    async (req: AuthedRequest, res: Response) => {
+      if (!verifyCsrf(req)) {
+        return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+      }
+      const raw = loginActivityStore.getRawConfig();
+      if (!raw.webhookUrl || !isValidAppsScriptWebhookUrl(raw.webhookUrl)) {
+        return res.status(400).json({
+          error: 'Automatic Google Sheets webhook is not configured yet.',
+        });
+      }
+
+      const unsynced = loginActivityStore.getUnsyncedRecords();
+      if (unsynced.length === 0) {
+        return res.json({
+          success: true,
+          syncedCount: 0,
+          failedCount: 0,
+          message: 'All student login records are already synced.',
+        });
+      }
+
+      let syncedCount = 0;
+      let failedCount = 0;
+      for (const rec of unsynced.slice(0, 50)) {
+        const result = await pushLoginRecordToWebhook(rec);
+        if (result.ok) syncedCount += 1;
+        else failedCount += 1;
+      }
+
+      return res.json({
+        success: failedCount === 0,
+        syncedCount,
+        failedCount,
+        message:
+          failedCount === 0
+            ? `Successfully synced ${syncedCount} login record(s) to Google Sheets.`
+            : `Synced ${syncedCount} record(s); ${failedCount} could not be delivered yet.`,
+      });
     }
   );
 

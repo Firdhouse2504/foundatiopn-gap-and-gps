@@ -1,361 +1,1090 @@
+import React, { useState, useEffect, useCallback } from 'react';
 import { authService, AuthUser } from '../services/authService';
-import React, { useState, useEffect } from 'react';
-import { Student, StudentSkill } from '../types';
+import { Student } from '../types';
 import { FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
 
 interface ParentDashboardViewProps {
-  student: Student;
+  student?: Student;
   authUser?: AuthUser | null;
   onLogout: () => void;
 }
 
+type ParentTab = 'OVERVIEW' | 'PROGRESS' | 'ACTIVITY' | 'SUGGESTIONS';
+
+interface LinkedChildSummary {
+  id: string;
+  name: string;
+  email: string;
+  grade: string;
+  language: string;
+  creditPoints: number;
+  completedLessonsCount: number;
+  learningTimeMinutes: number;
+  overallProgress: number;
+  mathProgress: number;
+  englishProgress: number;
+  mathAccuracy: number | null;
+  englishAccuracy: number | null;
+  masteredSkillIds: string[];
+  needsSupportSkillIds: string[];
+  activeSkillId: string;
+  needsSupport: boolean;
+  isActive: boolean;
+  lastActiveAt: string;
+  sessionCount: number;
+  metrics: {
+    totalAttempts: number;
+    correctCount: number;
+    accuracyRate: number;
+  };
+  recentAttempts: Array<{
+    id: string;
+    skillId: string;
+    attemptType?: string;
+    questionPrompt?: string;
+    isCorrect: boolean;
+    timestamp: string;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    eventType: string;
+    skillId?: string;
+    timestamp: string;
+  }>;
+}
+
+interface ParentLinkRequestItem {
+  id: string;
+  requestedStudentIdentifier: string;
+  status: 'PENDING' | 'APPROVED' | 'DECLINED';
+  createdAt: string;
+  reviewedAt?: string;
+}
+
+const HOME_ACTIVITY_BY_SKILL: Record<string, { title: string; duration: string; steps: string[] }> = {
+  'num-rec': {
+    title: 'Everyday Number Hunt',
+    duration: '5 min',
+    steps: [
+      'Point out 2-digit numbers on clocks, calendars, or book pages.',
+      'Ask your child to read each number aloud and trace it in the air.',
+      'Swap roles and let your child pick a number for you to read.',
+    ],
+  },
+  counting: {
+    title: 'Step & Skip Counting Walk',
+    duration: '5 min',
+    steps: [
+      'Count footsteps together going up or down stairs.',
+      'Practice counting by 2s, 5s, or 10s using spoons or coins.',
+      'Pause randomly and ask: "What number comes next?"',
+    ],
+  },
+  'num-comp': {
+    title: 'Bigger or Smaller Card Game',
+    duration: '5 min',
+    steps: [
+      'Write two 2-digit numbers on small slips of paper.',
+      'Ask which number is larger and how they can tell.',
+      'Celebrate clear explanations using the tens digit first.',
+    ],
+  },
+  'place-val': {
+    title: 'Bundles of Ten at Home',
+    duration: '5 min',
+    steps: [
+      'Gather 30–40 small items like beans, buttons, or dry pasta.',
+      'Group them into cups or piles of 10, leaving the rest loose.',
+      'Count together: "3 tens and 4 ones makes 34!"',
+    ],
+  },
+  addition: {
+    title: 'Quick Kitchen Math',
+    duration: '5 min',
+    steps: [
+      'Ask simple everyday addition questions while setting the table.',
+      'Break bigger numbers into tens and ones before adding.',
+      'Let your child explain the strategy out loud.',
+    ],
+  },
+  subtraction: {
+    title: 'Take-Away Story Game',
+    duration: '5 min',
+    steps: [
+      'Start with a small pile of snacks or pencils and count the total.',
+      'Move a few aside and ask how many remain.',
+      'Practice counting up from the smaller number to check the answer.',
+    ],
+  },
+  multiplication: {
+    title: 'Equal Groups Around the House',
+    duration: '5 min',
+    steps: [
+      'Arrange shoes, cups, or fruits into equal rows (for example, 3 rows of 4).',
+      'Count by groups together instead of one by one.',
+      'Talk about how 3 × 4 is the same as 4 + 4 + 4.',
+    ],
+  },
+  division: {
+    title: 'Fair Sharing Practice',
+    duration: '5 min',
+    steps: [
+      'Take 12 small snacks or toys and share them equally among 3 or 4 plates.',
+      'Ask: "How many does each person get? Are any left over?"',
+      'Try another total like 15 shared among 3.',
+    ],
+  },
+  'nouns-pronouns': {
+    title: 'Room Name & Replace',
+    duration: '5 min',
+    steps: [
+      'Name 5 objects or people in the room (nouns).',
+      'Make a sentence using the noun, then repeat it using he, she, it, or they.',
+      'Keep it lighthearted and laugh at silly sentences.',
+    ],
+  },
+  'articles-plurals': {
+    title: 'One vs. Many I-Spy',
+    duration: '5 min',
+    steps: [
+      'Spot single items starting with vowel sounds ("an apple", "an umbrella").',
+      'Change singular items into plurals ("one box → two boxes").',
+      'Notice which words take "-s" and which take "-es".',
+    ],
+  },
+  adjectives: {
+    title: 'Describe the Mystery Object',
+    duration: '5 min',
+    steps: [
+      'Pick a household object without saying its name.',
+      'Take turns giving 3 describing words (color, size, texture).',
+      'Guess the object together!',
+    ],
+  },
+  'verbs-tenses': {
+    title: 'Yesterday vs. Today Chat',
+    duration: '5 min',
+    steps: [
+      'Share one thing you did yesterday and one thing you are doing today.',
+      'Notice how action words change ("walk → walked", "play → played").',
+      'Ask your child to share two quick sentences about their day.',
+    ],
+  },
+  prepositions: {
+    title: 'Mini Treasure Clues',
+    duration: '5 min',
+    steps: [
+      'Place a small toy in a spot around the room.',
+      'Give location clues using "in, on, under, behind, next to, or between".',
+      'Let your child hide the toy and give you the clues next.',
+    ],
+  },
+  'sentence-building': {
+    title: 'Complete Sentence Check',
+    duration: '5 min',
+    steps: [
+      'Say a short phrase and turn it into a complete sentence together.',
+      'Write down one sentence and check for a capital letter and full stop.',
+      'Praise effort before gently fixing punctuation.',
+    ],
+  },
+  conjunctions: {
+    title: 'Sentence Joiners',
+    duration: '5 min',
+    steps: [
+      'Say two short sentences aloud.',
+      'Join them with "and", "but", "because", or "so".',
+      'See how the meaning changes with a different connector.',
+    ],
+  },
+  'adverbs-comparison': {
+    title: 'How Do We Do It?',
+    duration: '5 min',
+    steps: [
+      'Pick an action like "walk" or "speak" and act it out slowly, quickly, or softly.',
+      'Compare three household items ("big, bigger, biggest").',
+      'Have fun making it playful and brief.',
+    ],
+  },
+  'punctuation-dialogue': {
+    title: 'Storybook Voice Reading',
+    duration: '5 min',
+    steps: [
+      'Read a short story paragraph together.',
+      'Pause at commas, raise your voice for question marks, and change voice for speech.',
+      'Ask your child to pick their favorite dialogue line.',
+    ],
+  },
+};
+
+function getSkillName(skillId?: string): string {
+  if (!skillId) return 'General Practice';
+  return FOUNDATIONAL_SKILLS.find((s) => s.id === skillId)?.name || skillId.replace(/-/g, ' ');
+}
+
+function getSkillSubject(skillId?: string): 'MATH' | 'ENGLISH' {
+  const found = FOUNDATIONAL_SKILLS.find((s) => s.id === skillId);
+  return found?.subjectType === 'ENGLISH' ? 'ENGLISH' : 'MATH';
+}
+
+function formatShortDate(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatEventLabel(eventType: string): string {
+  switch (eventType) {
+    case 'LESSON_COMPLETED':
+      return 'Completed a lesson';
+    case 'SKILL_MASTERED':
+      return 'Mastered a skill';
+    case 'PUZZLE_SOLVED':
+      return 'Solved a Maths puzzle';
+    case 'PRACTICE_STARTED':
+      return 'Started practice';
+    case 'DIAGNOSTIC_COMPLETED':
+      return 'Completed skill check';
+    default:
+      return eventType.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+  }
+}
+
 export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
-  student,
   authUser,
   onLogout,
 }) => {
-  const [showHomeActivityModal, setShowHomeActivityModal] = useState(false);
-  const [linkedChildren, setLinkedChildren] = useState<any[]>([]);
-  const [linkEmail, setLinkEmail] = useState('');
+  const [activeTab, setActiveTab] = useState<ParentTab>('OVERVIEW');
+  const [linkedChildren, setLinkedChildren] = useState<LinkedChildSummary[]>([]);
+  const [linkRequests, setLinkRequests] = useState<ParentLinkRequestItem[]>([]);
+  const [selectedChildId, setSelectedChildId] = useState<string>('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Child link request form
+  const [showAddChildForm, setShowAddChildForm] = useState(false);
+  const [linkIdentifier, setLinkIdentifier] = useState('');
   const [linkNotice, setLinkNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [isLinking, setIsLinking] = useState(false);
+  const [isSubmittingLink, setIsSubmittingLink] = useState(false);
 
-  const loadChildren = async () => {
+  const loadParentData = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
     try {
-      const children = await authService.getParentChildren();
-      setLinkedChildren(children);
-    } catch {
-      // Non-fatal
+      const [children, requests] = await Promise.all([
+        authService.getParentChildren(),
+        authService.getParentLinkRequests(),
+      ]);
+      const typedChildren = (children || []) as LinkedChildSummary[];
+      setLinkedChildren(typedChildren);
+      setLinkRequests((requests || []) as ParentLinkRequestItem[]);
+      setSelectedChildId((prev) => {
+        if (prev && typedChildren.some((c) => c.id === prev)) return prev;
+        return typedChildren[0]?.id || '';
+      });
+    } catch (err: any) {
+      setLoadError(err?.message || 'Unable to load your family dashboard right now.');
+    } finally {
+      setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    void loadChildren();
   }, []);
 
-  const handleLinkChild = async (e: React.FormEvent) => {
+  useEffect(() => {
+    void loadParentData();
+  }, [loadParentData]);
+
+  const handleRequestChildLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!linkEmail.trim()) return;
-    setIsLinking(true);
+    const cleaned = linkIdentifier.trim();
+    if (!cleaned) return;
+    setIsSubmittingLink(true);
     setLinkNotice(null);
     try {
-      await authService.parentLinkChildByEmail(linkEmail.trim());
+      const result = await authService.parentLinkChildByEmail(cleaned);
       soundService.playSuccessChime();
-      setLinkNotice({ type: 'success', text: `Linked student account "${linkEmail.trim()}".` });
-      setLinkEmail('');
-      await loadChildren();
+      setLinkNotice({ type: 'success', text: result.message });
+      setLinkIdentifier('');
+      setShowAddChildForm(false);
+      await loadParentData();
     } catch (err: any) {
-      setLinkNotice({ type: 'error', text: err?.message || 'Student email not found.' });
+      soundService.playTryAgainSound();
+      setLinkNotice({ type: 'error', text: err?.message || 'Could not submit your request.' });
     } finally {
-      setIsLinking(false);
+      setIsSubmittingLink(false);
     }
   };
 
-  const primaryChild = linkedChildren[0];
-  const displayName = primaryChild?.name || student.name;
+  const selectedChild = linkedChildren.find((c) => c.id === selectedChildId) || linkedChildren[0] || null;
+  const pendingRequestsCount = linkRequests.filter((r) => r.status === 'PENDING').length;
 
-  // Derive current learning, recently mastered, and needs support from linked child or active state
-  const childSkills: Record<string, StudentSkill> = primaryChild?.record?.skills || student.skills;
-  const activeSkillId = primaryChild?.record?.activeSkillId || student.activeSkillId;
-  const activeSkill = FOUNDATIONAL_SKILLS.find((s) => s.id === activeSkillId) || FOUNDATIONAL_SKILLS[3];
-  const activeSkillState = childSkills[activeSkill.id];
+  const tabs: Array<{ id: ParentTab; label: string; icon: string }> = [
+    { id: 'OVERVIEW', label: 'Overview', icon: 'home' },
+    { id: 'PROGRESS', label: "Child's Progress", icon: 'trending_up' },
+    { id: 'ACTIVITY', label: 'Learning Activity', icon: 'history' },
+    { id: 'SUGGESTIONS', label: 'Suggestions for Parents', icon: 'volunteer_activism' },
+  ];
 
-  const skillsList: StudentSkill[] = Object.values(childSkills);
-  const masteredSkills = skillsList
-    .filter((s) => s.status === 'MASTERED')
-    .map((s) => FOUNDATIONAL_SKILLS.find((f) => f.id === s.skillId)?.name || s.skillId);
+  // Dynamic suggestions purely based on the selected child's actual support skills
+  const suggestedActivities = selectedChild
+    ? selectedChild.needsSupportSkillIds
+        .map((skillId) => ({
+          skillId,
+          skillName: getSkillName(skillId),
+          subject: getSkillSubject(skillId),
+          activity: HOME_ACTIVITY_BY_SKILL[skillId] || {
+            title: `5-Minute ${getSkillName(skillId)} Practice`,
+            duration: '5 min',
+            steps: [
+              `Ask your child to show you one example from ${getSkillName(skillId)}.`,
+              'Let them explain it in their own words without rushing.',
+              'End with a warm compliment for their effort.',
+            ],
+          },
+        }))
+    : [];
 
-  const recentlyMasteredName = masteredSkills.length > 0 ? masteredSkills[masteredSkills.length - 1] : 'Place Value';
+  const renderRequestHistory = () => {
+    if (linkRequests.length === 0) return null;
+    return (
+      <div className="bg-white rounded-3xl border border-emerald-100 p-5 shadow-xs space-y-3">
+        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+          <span className="material-symbols-outlined text-emerald-600 text-lg">mark_email_read</span>
+          <span>Child Link Requests</span>
+        </h3>
+        <div className="space-y-2">
+          {linkRequests.map((req) => (
+            <div
+              key={req.id}
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+            >
+              <div>
+                <p className="font-bold text-slate-800">{req.requestedStudentIdentifier}</p>
+                <p className="text-slate-500">Submitted {formatShortDate(req.createdAt)}</p>
+              </div>
+              <span
+                className={`px-3 py-1 rounded-full font-bold self-start sm:self-auto ${
+                  req.status === 'PENDING'
+                    ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                    : req.status === 'APPROVED'
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {req.status === 'PENDING'
+                  ? 'Pending Teacher Approval'
+                  : req.status === 'APPROVED'
+                  ? 'Approved'
+                  : 'Declined'}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className="flex-1 w-full max-w-5xl mx-auto px-4 md:px-8 py-6 pb-28 flex flex-col gap-6">
-      {/* Top Banner (Parent-locked — no switch to Student or Teacher view) */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between bg-blue-50 p-4 rounded-2xl border border-blue-200 gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-            <span className="material-symbols-outlined fill text-xl">family_restroom</span>
+    <div className="flex-1 w-full max-w-5xl mx-auto px-4 md:px-8 py-6 pb-20 flex flex-col gap-6">
+      {/* Calm Emerald Header */}
+      <header className="bg-gradient-to-r from-emerald-50 via-teal-50 to-white p-5 rounded-3xl border border-emerald-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+            <span className="material-symbols-outlined fill text-2xl">family_restroom</span>
           </div>
           <div>
-            <p className="text-sm font-bold text-slate-900">
-              Parent Dashboard {authUser ? `• ${authUser.name}` : ''}
+            <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+              Parent Portal
             </p>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+              Welcome{authUser?.name ? `, ${authUser.name}` : ''}
+            </h1>
             <p className="text-xs text-slate-600 font-medium">
-              {primaryChild
-                ? `Monitoring linked student: ${primaryChild.name} (${primaryChild.email})`
-                : 'Link your child’s registered student email below to view live progress'}
+              {selectedChild
+                ? `Supporting ${selectedChild.name} • ${selectedChild.grade}`
+                : 'A calm space to stay connected with your child’s learning.'}
             </p>
           </div>
         </div>
-        <button
-          onClick={() => {
-            soundService.playTapSound();
-            onLogout();
-          }}
-          className="px-4 py-2 bg-white hover:bg-red-50 text-red-600 font-bold text-xs rounded-xl border border-red-200 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0"
-        >
-          <span className="material-symbols-outlined text-sm">logout</span>
-          <span>Logout</span>
-        </button>
-      </div>
 
-      {/* Link Child Panel if no child is linked yet */}
-      {linkedChildren.length === 0 && (
-        <form
-          onSubmit={handleLinkChild}
-          className="p-5 rounded-3xl bg-white border border-blue-200 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3"
-        >
-          <div className="flex-1">
-            <p className="text-sm font-bold text-slate-900">Link Your Child's Student Account</p>
-            <p className="text-xs text-slate-500">
-              Enter the email address your child registered with to view their verified progress.
-            </p>
-          </div>
-          <input
-            type="email"
-            required
-            value={linkEmail}
-            onChange={(e) => setLinkEmail(e.target.value)}
-            placeholder="child@email.com"
-            className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+        <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
-            type="submit"
-            disabled={isLinking}
-            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 shrink-0"
+            type="button"
+            onClick={() => void loadParentData()}
+            disabled={isLoading}
+            className="px-3.5 py-2 bg-white hover:bg-emerald-50 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
           >
-            {isLinking ? 'Linking...' : 'Link Student'}
+            <span className={`material-symbols-outlined text-base ${isLoading ? 'animate-spin' : ''}`}>
+              refresh
+            </span>
+            <span className="hidden sm:inline">Refresh</span>
           </button>
-        </form>
+          <button
+            type="button"
+            onClick={() => {
+              soundService.playTapSound();
+              onLogout();
+            }}
+            className="px-4 py-2 bg-white hover:bg-red-50 text-red-600 font-bold text-xs rounded-xl border border-red-200 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-sm">logout</span>
+            <span>Log Out</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Error or Link Notice */}
+      {loadError && (
+        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-semibold flex items-center gap-2">
+          <span className="material-symbols-outlined text-lg">error</span>
+          <span>{loadError}</span>
+        </div>
       )}
 
       {linkNotice && (
         <div
-          className={`p-3 rounded-2xl text-xs font-bold border ${
+          className={`p-4 rounded-2xl text-sm font-semibold border flex items-start gap-2.5 ${
             linkNotice.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-red-50 border-red-200 text-red-700'
           }`}
         >
-          {linkNotice.text}
+          <span className="material-symbols-outlined text-lg shrink-0">
+            {linkNotice.type === 'success' ? 'check_circle' : 'error'}
+          </span>
+          <span>{linkNotice.text}</span>
         </div>
       )}
 
-      {/* Page Header */}
-      <div>
-        <h1 className="text-3xl sm:text-4xl font-black text-slate-900 mb-1 tracking-tight">
-          {displayName}'s Learning
-        </h1>
-        <p className="text-base text-slate-600 font-medium">
-          Here is a summary of {displayName}'s progress and activity this week.
-        </p>
-      </div>
-
-      {/* Main Grid: Status (8 col) + Activity (4 col) */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-        {/* Left Column (8 cols): Status Cards */}
-        <section className="md:col-span-8 flex flex-col gap-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            {/* Currently Learning Card */}
-            <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm flex flex-col justify-between">
-              <div className="flex items-start justify-between mb-6">
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Currently Learning
-                  </h3>
-                  <p className="text-2xl font-black text-slate-900 tracking-tight">
-                    {activeSkill.name}
-                  </p>
-                </div>
-                {/* Status Chip (Blue) */}
-                <div className="bg-blue-50 border border-blue-100 px-3 py-1 rounded-full flex items-center gap-1">
-                  <span className="material-symbols-outlined text-blue-600 text-[16px]">trending_up</span>
-                  <span className="text-xs font-bold text-blue-700">In Progress</span>
-                </div>
+      {/* Loading State */}
+      {isLoading ? (
+        <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center shadow-xs space-y-3">
+          <span className="material-symbols-outlined text-4xl text-emerald-600 animate-spin">
+            progress_activity
+          </span>
+          <p className="text-sm font-semibold text-slate-600">Loading your child’s learning updates...</p>
+        </div>
+      ) : linkedChildren.length === 0 ? (
+        /* Unlinked Empty State (NO demo or localStorage student fallback) */
+        <div className="space-y-5">
+          <div className="bg-white rounded-3xl border border-emerald-200 p-6 sm:p-8 shadow-sm space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 text-2xl">
+                🌱
               </div>
-
-              {/* Progress Bar */}
-              <div>
-                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-blue-600 rounded-full transition-all duration-500"
-                    style={{ width: `${activeSkillState?.masteryScore || 60}%` }}
-                  />
-                </div>
-                <p className="text-xs font-bold text-slate-600 mt-2 text-right">
-                  {activeSkillState?.masteryScore || 60}% Mastery
+              <div className="space-y-1.5">
+                <h2 className="text-2xl font-black text-slate-900 tracking-tight">
+                  Connect to Your Child’s Account
+                </h2>
+                <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
+                  For every student’s privacy, parent accounts can only view progress after the Class Teacher
+                  verifies and approves the family link. Enter your child’s student email or ID below to send a request.
                 </p>
               </div>
             </div>
 
-            {/* Recently Mastered Card */}
-            <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm flex flex-col justify-between">
-              <div className="flex items-start justify-between mb-6">
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Recently Mastered
-                  </h3>
-                  <p className="text-2xl font-black text-slate-900 tracking-tight">
-                    {recentlyMasteredName}
-                  </p>
-                </div>
-                {/* Status Chip (Green) */}
-                <div className="bg-green-50 border border-green-200 px-3 py-1 rounded-full flex items-center gap-1">
-                  <span className="text-xs font-black text-green-700">✓ Mastered</span>
-                </div>
-              </div>
+            <form
+              onSubmit={handleRequestChildLink}
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2"
+            >
+              <input
+                type="text"
+                required
+                value={linkIdentifier}
+                onChange={(e) => setLinkIdentifier(e.target.value)}
+                placeholder="Enter child's student email or ID"
+                className="flex-1 px-4 py-3 rounded-2xl bg-slate-50 border border-slate-300 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+              />
+              <button
+                type="submit"
+                disabled={isSubmittingLink}
+                className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                {isSubmittingLink ? 'Sending Request...' : 'Request Child Link'}
+              </button>
+            </form>
 
-              <div className="flex items-center gap-2 mt-auto text-slate-600 text-xs font-semibold">
-                <span className="material-symbols-outlined text-green-600 text-base">stars</span>
-                <span>Completed foundational checkpoints</span>
+            {pendingRequestsCount > 0 && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-2">
+                <span className="material-symbols-outlined text-base text-amber-600">schedule</span>
+                <span>
+                  You have {pendingRequestsCount} request{pendingRequestsCount > 1 ? 's' : ''} waiting for Class Teacher approval.
+                  Check back once approved.
+                </span>
               </div>
-            </div>
-
-            {/* Needs Support Card */}
-            <div className="sm:col-span-2 bg-white border border-slate-200 rounded-3xl p-6 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0 text-amber-800">
-                  <span className="material-symbols-outlined">help_center</span>
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-0.5">
-                    Needs Support / Focus Area
-                  </h3>
-                  <p className="text-xl font-bold text-slate-900">
-                    {activeSkill.name === 'Addition' ? 'Regrouping & Carrying' : 'Place Value Decomposition'}
-                  </p>
-                </div>
-              </div>
-              {/* Status Chip */}
-              <div className="bg-amber-100 text-amber-900 px-3.5 py-1.5 rounded-full border border-amber-200 shrink-0">
-                <span className="text-xs font-bold">Guided by GPS</span>
-              </div>
-            </div>
+            )}
           </div>
-        </section>
 
-        {/* Right Column (4 cols): Activity Gauge Card */}
-        <section className="md:col-span-4">
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm h-full flex flex-col justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-4">
-              Activity This Week
-            </h3>
+          {renderRequestHistory()}
+        </div>
+      ) : (
+        /* Linked View with 4 Clean Tabs */
+        <div className="space-y-6">
+          {/* Child Switcher (when multiple verified children are linked) + Add Another Child */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              {linkedChildren.map((child) => (
+                <button
+                  key={child.id}
+                  type="button"
+                  onClick={() => {
+                    soundService.playTapSound();
+                    setSelectedChildId(child.id);
+                  }}
+                  className={`px-4 py-2 rounded-2xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-2 ${
+                    selectedChild?.id === child.id
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-base">person</span>
+                  <span>{child.name}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                      selectedChild?.id === child.id ? 'bg-emerald-500/50 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {child.grade}
+                  </span>
+                </button>
+              ))}
+            </div>
 
-            <div className="flex-grow flex flex-col items-center justify-center text-center my-4">
-              {/* Circular Gauge */}
-              <div className="relative w-36 h-36 mb-4">
-                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                  <path
-                    className="text-slate-100"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="3.5"
+            <button
+              type="button"
+              onClick={() => setShowAddChildForm((prev) => !prev)}
+              className="text-xs font-bold text-teal-700 hover:text-teal-900 flex items-center gap-1 cursor-pointer self-start sm:self-auto"
+            >
+              <span className="material-symbols-outlined text-base">
+                {showAddChildForm ? 'close' : 'person_add'}
+              </span>
+              <span>{showAddChildForm ? 'Cancel' : 'Request to link another child'}</span>
+            </button>
+          </div>
+
+          {showAddChildForm && (
+            <form
+              onSubmit={handleRequestChildLink}
+              className="bg-teal-50/70 border border-teal-200 rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+            >
+              <input
+                type="text"
+                required
+                value={linkIdentifier}
+                onChange={(e) => setLinkIdentifier(e.target.value)}
+                placeholder="Enter another child's student email or ID"
+                className="flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-teal-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+              <button
+                type="submit"
+                disabled={isSubmittingLink}
+                className="px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                {isSubmittingLink ? 'Sending...' : 'Send Link Request'}
+              </button>
+            </form>
+          )}
+
+          {/* 4 Navigation Tabs */}
+          <nav className="flex items-center gap-2 border-b border-slate-200 pb-3 overflow-x-auto">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  soundService.playTapSound();
+                  setActiveTab(tab.id);
+                }}
+                className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
+                  activeTab === tab.id
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-800'
+                }`}
+              >
+                <span className="material-symbols-outlined text-lg">{tab.icon}</span>
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </nav>
+
+          {/* Active Tab Content */}
+          {selectedChild && activeTab === 'OVERVIEW' && (
+            <div className="space-y-5">
+              {/* Warm Summary Banner */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-2xl font-black text-slate-900">{selectedChild.name}</h2>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">
+                      {selectedChild.grade}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-600 font-medium">
+                    {selectedChild.isActive
+                      ? `Last active ${formatShortDate(selectedChild.lastActiveAt)} • ${selectedChild.masteredSkillIds.length} skill${selectedChild.masteredSkillIds.length === 1 ? '' : 's'} mastered`
+                      : 'Just getting started! Encouragement helps build a steady learning habit.'}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 self-start sm:self-auto">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full ${
+                      selectedChild.needsSupport
+                        ? 'bg-amber-500'
+                        : selectedChild.isActive
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-400'
+                    }`}
                   />
-                  <path
-                    className="text-blue-600"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeDasharray="75, 100"
-                    strokeWidth="3.5"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex items-center justify-center flex-col">
-                  <span className="font-black text-3xl text-blue-600">
-                    {student.learningSessionsCount}
+                  <span className="text-xs font-bold text-slate-700">
+                    {selectedChild.needsSupport
+                      ? 'Could use extra support'
+                      : selectedChild.isActive
+                      ? 'Progressing well'
+                      : 'Ready to begin'}
                   </span>
                 </div>
               </div>
 
-              <p className="font-black text-lg text-slate-900">Learning Sessions</p>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed font-medium">
-                Consistent engagement helps build long-term retention.
-              </p>
-            </div>
+              {/* 4 Key Friendly Stat Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Overall Progress
+                  </p>
+                  <p className="text-3xl font-black text-emerald-700">
+                    {selectedChild.overallProgress}%
+                  </p>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden pt-0">
+                    <div
+                      className="h-full bg-emerald-500 rounded-full transition-all"
+                      style={{ width: `${selectedChild.overallProgress}%` }}
+                    />
+                  </div>
+                </div>
 
-            <div className="pt-3 text-center text-xs font-semibold text-slate-500 border-t border-slate-100">
-              Target: 5 sessions / week
-            </div>
-          </div>
-        </section>
+                <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Lessons Completed
+                  </p>
+                  <p className="text-3xl font-black text-teal-700">
+                    {selectedChild.completedLessonsCount}
+                  </p>
+                  <p className="text-xs text-slate-500 font-medium">Guided activities done</p>
+                </div>
 
-        {/* Section 3: "What You Can Do" Suggested Home Activity */}
-        <section className="md:col-span-12">
-          <div className="bg-gradient-to-r from-blue-600 to-indigo-700 text-white rounded-3xl p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6 shadow-md border border-blue-500">
-            <div className="flex items-start gap-4">
-              <div className="bg-white text-blue-600 p-3.5 rounded-2xl flex-shrink-0 shadow-sm">
-                <span className="material-symbols-outlined fill text-2xl">lightbulb</span>
+                <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Learning Time
+                  </p>
+                  <p className="text-3xl font-black text-slate-900">
+                    {selectedChild.learningTimeMinutes}
+                    <span className="text-base font-bold text-slate-500 ml-1">min</span>
+                  </p>
+                  <p className="text-xs text-slate-500 font-medium">Recorded practice time</p>
+                </div>
+
+                <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Practice Sessions
+                  </p>
+                  <p className="text-3xl font-black text-slate-900">{selectedChild.sessionCount}</p>
+                  <p className="text-xs text-slate-500 font-medium">Successful sign-ins</p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-blue-200 mb-1">
-                  What You Can Do (Suggested Home Activity)
-                </h3>
-                <p className="font-black text-lg sm:text-xl text-white">
-                  Group household objects into tens and ones for 5 minutes.
+
+              {/* Recent Activity Snapshot */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-black text-slate-900">Recent Highlights</h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('ACTIVITY')}
+                    className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    See all activity
+                  </button>
+                </div>
+
+                {selectedChild.recentEvents.length === 0 && selectedChild.recentAttempts.length === 0 ? (
+                  <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-5 border border-dashed border-slate-200 text-center">
+                    No activity recorded yet. Once {selectedChild.name} starts a lesson or practice quiz, updates will appear here.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {selectedChild.recentEvents.slice(0, 3).map((evt) => (
+                      <div key={evt.id} className="py-3 flex items-center justify-between gap-3 text-sm">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                            <span className="material-symbols-outlined text-base">check_circle</span>
+                          </span>
+                          <div>
+                            <p className="font-bold text-slate-800">{formatEventLabel(evt.eventType)}</p>
+                            {evt.skillId && (
+                              <p className="text-xs text-slate-500">{getSkillName(evt.skillId)}</p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="text-xs text-slate-400 whitespace-nowrap">
+                          {formatShortDate(evt.timestamp)}
+                        </span>
+                      </div>
+                    ))}
+                    {selectedChild.recentEvents.length === 0 &&
+                      selectedChild.recentAttempts.slice(0, 3).map((att) => (
+                        <div key={att.id} className="py-3 flex items-center justify-between gap-3 text-sm">
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                                att.isCorrect
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-700'
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-base">
+                                {att.isCorrect ? 'star' : 'lightbulb'}
+                              </span>
+                            </span>
+                            <div>
+                              <p className="font-bold text-slate-800">{getSkillName(att.skillId)}</p>
+                              <p className="text-xs text-slate-500">
+                                {att.isCorrect ? 'Answered correctly' : 'Practiced a tricky question'}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-xs text-slate-400 whitespace-nowrap">
+                            {formatShortDate(att.timestamp)}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              {pendingRequestsCount > 0 && renderRequestHistory()}
+            </div>
+          )}
+
+          {selectedChild && activeTab === 'PROGRESS' && (
+            <div className="space-y-5">
+              {/* Subject Progress Bars */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl">🔢</span>
+                      <h3 className="text-lg font-black text-slate-900">Maths</h3>
+                    </div>
+                    <span className="text-2xl font-black text-teal-700">
+                      {selectedChild.mathProgress}%
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-teal-600 rounded-full transition-all"
+                      style={{ width: `${selectedChild.mathProgress}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-slate-500 font-medium">
+                    {selectedChild.mathAccuracy !== null
+                      ? `Quiz accuracy: ${selectedChild.mathAccuracy}%`
+                      : 'No Maths practice quizzes completed yet.'}
+                  </p>
+                </div>
+
+                <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl">📖</span>
+                      <h3 className="text-lg font-black text-slate-900">English</h3>
+                    </div>
+                    <span className="text-2xl font-black text-emerald-700">
+                      {selectedChild.englishProgress}%
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 rounded-full transition-all"
+                      style={{ width: `${selectedChild.englishProgress}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-slate-500 font-medium">
+                    {selectedChild.englishAccuracy !== null
+                      ? `Quiz accuracy: ${selectedChild.englishAccuracy}%`
+                      : 'No English practice quizzes completed yet.'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Mastered Skills */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-emerald-600">workspace_premium</span>
+                  <h3 className="text-base font-black text-slate-900">
+                    Mastered Skills ({selectedChild.masteredSkillIds.length})
+                  </h3>
+                </div>
+                {selectedChild.masteredSkillIds.length === 0 ? (
+                  <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-4 border border-dashed border-slate-200">
+                    As {selectedChild.name} finishes lessons and passes checkpoints, mastered skills will be celebrated here.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {selectedChild.masteredSkillIds.map((skillId) => (
+                      <span
+                        key={skillId}
+                        className="px-3.5 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-1.5"
+                      >
+                        <span className="material-symbols-outlined text-sm text-emerald-600">check_circle</span>
+                        <span>{getSkillName(skillId)}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Skills Needing Gentle Support */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-amber-600">support</span>
+                  <h3 className="text-base font-black text-slate-900">
+                    Areas to Practice Next ({selectedChild.needsSupportSkillIds.length})
+                  </h3>
+                </div>
+                {selectedChild.needsSupportSkillIds.length === 0 ? (
+                  <p className="text-sm text-emerald-800 bg-emerald-50 rounded-2xl p-4 border border-emerald-100 font-medium">
+                    No problem areas flagged right now. Keep up the steady, encouraging routine!
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {selectedChild.needsSupportSkillIds.map((skillId) => (
+                      <div
+                        key={skillId}
+                        className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-3"
+                      >
+                        <div>
+                          <p className="text-sm font-bold text-slate-900">{getSkillName(skillId)}</p>
+                          <p className="text-xs text-slate-600">
+                            {getSkillSubject(skillId) === 'ENGLISH' ? 'English' : 'Maths'} • Extra gentle practice can help build confidence here.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('SUGGESTIONS')}
+                          className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-bold hover:bg-amber-100 cursor-pointer shrink-0"
+                        >
+                          Home Tip
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {selectedChild && activeTab === 'ACTIVITY' && (
+            <div className="space-y-5">
+              {/* Summary Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Total Attempts
+                  </p>
+                  <p className="text-2xl font-black text-slate-900 mt-1">
+                    {selectedChild.metrics.totalAttempts}
+                  </p>
+                </div>
+                <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Quiz Accuracy
+                  </p>
+                  <p className="text-2xl font-black text-emerald-700 mt-1">
+                    {selectedChild.metrics.totalAttempts > 0
+                      ? `${selectedChild.metrics.accuracyRate}%`
+                      : '—'}
+                  </p>
+                </div>
+                <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Login Sessions
+                  </p>
+                  <p className="text-2xl font-black text-teal-700 mt-1">
+                    {selectedChild.sessionCount}
+                  </p>
+                </div>
+              </div>
+
+              {/* Recent Practice Attempts */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+                <h3 className="text-base font-black text-slate-900">Recent Practice & Quizzes</h3>
+                {selectedChild.recentAttempts.length === 0 ? (
+                  <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-5 border border-dashed border-slate-200 text-center">
+                    No practice attempts recorded yet for {selectedChild.name}.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-400 uppercase tracking-wider">
+                          <th className="pb-2.5 pr-3">Date</th>
+                          <th className="pb-2.5 pr-3">Topic</th>
+                          <th className="pb-2.5 pr-3">Subject</th>
+                          <th className="pb-2.5">Result</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {selectedChild.recentAttempts.map((att) => (
+                          <tr key={att.id}>
+                            <td className="py-3 pr-3 text-slate-500 whitespace-nowrap">
+                              {formatShortDate(att.timestamp)}
+                            </td>
+                            <td className="py-3 pr-3 font-bold text-slate-900">
+                              {getSkillName(att.skillId)}
+                            </td>
+                            <td className="py-3 pr-3 text-slate-600">
+                              {getSkillSubject(att.skillId) === 'ENGLISH' ? 'English' : 'Maths'}
+                            </td>
+                            <td className="py-3">
+                              <span
+                                className={`px-2.5 py-1 rounded-full font-bold ${
+                                  att.isCorrect
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                }`}
+                              >
+                                {att.isCorrect ? 'Correct' : 'Keep Practicing'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Recent Completed Lessons & Milestones */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+                <h3 className="text-base font-black text-slate-900">Recent Milestones</h3>
+                {selectedChild.recentEvents.length === 0 ? (
+                  <p className="text-sm text-slate-500 bg-slate-50 rounded-2xl p-5 border border-dashed border-slate-200 text-center">
+                    No lesson milestones recorded yet.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {selectedChild.recentEvents.map((evt) => (
+                      <div key={evt.id} className="py-3 flex items-center justify-between text-sm">
+                        <div>
+                          <p className="font-bold text-slate-800">{formatEventLabel(evt.eventType)}</p>
+                          {evt.skillId && (
+                            <p className="text-xs text-slate-500">{getSkillName(evt.skillId)}</p>
+                          )}
+                        </div>
+                        <span className="text-xs text-slate-400 whitespace-nowrap">
+                          {formatShortDate(evt.timestamp)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {selectedChild && activeTab === 'SUGGESTIONS' && (
+            <div className="space-y-5">
+              <div className="bg-gradient-to-r from-teal-600 to-emerald-600 text-white rounded-3xl p-6 shadow-sm space-y-1.5">
+                <h2 className="text-xl sm:text-2xl font-black tracking-tight">
+                  Simple 5-Minute Ideas for Home
+                </h2>
+                <p className="text-sm text-emerald-50 font-medium max-w-2xl">
+                  Short, calm moments of encouragement make the biggest difference. No worksheets needed!
                 </p>
-                <p className="text-sm text-blue-100 mt-1 font-medium">
-                  This practical exercise reinforces the '{recentlyMasteredName}' concepts {student.name} recently practiced.
-                </p>
               </div>
+
+              {suggestedActivities.length === 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="bg-white rounded-3xl border border-emerald-200 p-6 shadow-xs space-y-3">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold">
+                      Great News
+                    </span>
+                    <h3 className="text-lg font-black text-slate-900">
+                      No urgent learning gaps detected
+                    </h3>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      {selectedChild.name} has no flagged support areas right now. Keep learning joyful by
+                      celebrating effort and asking them to teach you one thing they practiced today.
+                    </p>
+                  </div>
+
+                  <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-3">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 text-teal-800 text-xs font-bold">
+                      Everyday Routine • 5 min
+                    </span>
+                    <h3 className="text-lg font-black text-slate-900">
+                      Keep a Gentle Daily Rhythm
+                    </h3>
+                    <ul className="space-y-2 text-sm text-slate-700">
+                      <li className="flex items-start gap-2">
+                        <span className="text-emerald-600 font-black">1.</span>
+                        <span>Pick one calm time each day for 10–15 minutes of practice.</span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="text-emerald-600 font-black">2.</span>
+                        <span>Ask open questions like "Which part felt fun today?"</span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="text-emerald-600 font-black">3.</span>
+                        <span>Praise patience and trying again over getting every answer right.</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {suggestedActivities.map(({ skillId, skillName, subject, activity }) => (
+                    <div
+                      key={skillId}
+                      className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold mb-1.5 ${
+                              subject === 'ENGLISH'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-teal-100 text-teal-800'
+                            }`}
+                          >
+                            {subject === 'ENGLISH' ? 'English' : 'Maths'} • {skillName}
+                          </span>
+                          <h3 className="text-lg font-black text-slate-900">{activity.title}</h3>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold shrink-0">
+                          {activity.duration}
+                        </span>
+                      </div>
+
+                      <ol className="space-y-2.5 text-sm text-slate-700">
+                        {activity.steps.map((step, idx) => (
+                          <li key={idx} className="flex items-start gap-2.5">
+                            <span className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                              {idx + 1}
+                            </span>
+                            <span>{step}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-
-            <button
-              onClick={() => {
-                soundService.playTapSound();
-                setShowHomeActivityModal(true);
-              }}
-              className="bg-white text-blue-700 hover:bg-blue-50 font-bold text-sm px-6 py-3.5 rounded-2xl shadow-sm transition-all whitespace-nowrap active:scale-95 shrink-0 cursor-pointer"
-            >
-              View Instructions
-            </button>
-          </div>
-        </section>
-      </div>
-
-      {/* Home Activity Modal */}
-      {showHomeActivityModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 border border-slate-200 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2 text-blue-600 font-bold">
-                <span className="material-symbols-outlined fill">home</span>
-                <span>5-Minute Home Learning Routine</span>
-              </div>
-              <button
-                onClick={() => setShowHomeActivityModal(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-lg">close</span>
-              </button>
-            </div>
-
-            <h3 className="font-black text-xl text-slate-900 mb-3 tracking-tight">
-              Hands-On Place Value at Home
-            </h3>
-
-            <div className="space-y-3 text-sm text-slate-700 mb-6 font-medium">
-              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
-                <strong className="text-blue-700">1. Gather 30-40 small items:</strong> buttons, beans, spoons, or coins.
-              </div>
-              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
-                <strong className="text-blue-700">2. Make Cups of 10:</strong> Have {student.name} place 10 beans into small paper cups.
-              </div>
-              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
-                <strong className="text-blue-700">3. Ask & Count:</strong> Say, "If we have 3 cups and 4 loose beans, what number is that?" (34!)
-              </div>
-            </div>
-
-            <button
-              onClick={() => setShowHomeActivityModal(false)}
-              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-2xl shadow-sm cursor-pointer"
-            >
-              Close Instructions
-            </button>
-          </div>
+          )}
         </div>
       )}
     </div>
   );
 };
-

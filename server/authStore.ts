@@ -48,10 +48,28 @@ export interface StoredSession {
   revokedAt?: string;
 }
 
+export type LinkRequestStatus = 'PENDING' | 'APPROVED' | 'DECLINED';
+
+export interface ParentLinkRequest {
+  id: string;
+  parentId: string;
+  parentName: string;
+  parentEmail: string;
+  requestedStudentIdentifier: string; // Email or ID entered by parent
+  matchedStudentId?: string;
+  matchedStudentName?: string;
+  matchedStudentGrade?: string;
+  status: LinkRequestStatus;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
 interface AuthDatabaseSchema {
   version: number;
   users: StoredUser[];
   sessions: StoredSession[];
+  linkRequests: ParentLinkRequest[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -67,7 +85,7 @@ function ensureDataDir() {
 function loadDb(): AuthDatabaseSchema {
   ensureDataDir();
   if (!fs.existsSync(DB_FILE)) {
-    return { version: 1, users: [], sessions: [] };
+    return { version: 1, users: [], sessions: [], linkRequests: [] };
   }
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
@@ -76,9 +94,10 @@ function loadDb(): AuthDatabaseSchema {
       version: 1,
       users: Array.isArray(parsed.users) ? parsed.users : [],
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      linkRequests: Array.isArray(parsed.linkRequests) ? parsed.linkRequests : [],
     };
   } catch {
-    return { version: 1, users: [], sessions: [] };
+    return { version: 1, users: [], sessions: [], linkRequests: [] };
   }
 }
 
@@ -313,6 +332,123 @@ class AuthStore {
     parent.updatedAt = new Date().toISOString();
     this.persist();
     return toSafeUser(parent);
+  }
+
+  // Create a PENDING parent-child link request (never grants access until a Class Teacher approves)
+  public createParentLinkRequest(
+    parentId: string,
+    studentEmailOrId: string
+  ): { request?: ParentLinkRequest; error?: string } {
+    const parent = this.getUserById(parentId);
+    if (!parent || parent.role !== 'PARENT') {
+      return { error: 'Parent account not found.' };
+    }
+
+    const cleanIdentifier = String(studentEmailOrId || '').trim().slice(0, 160);
+    if (!cleanIdentifier || cleanIdentifier.length < 3) {
+      return { error: 'Please enter a valid student email address or student ID.' };
+    }
+
+    const normalized = normalizeEmail(cleanIdentifier);
+    const alreadyPending = this.db.linkRequests.find(
+      (r) =>
+        r.parentId === parentId &&
+        r.status === 'PENDING' &&
+        (normalizeEmail(r.requestedStudentIdentifier) === normalized ||
+          r.requestedStudentIdentifier === cleanIdentifier)
+    );
+    if (alreadyPending) {
+      return { request: alreadyPending };
+    }
+
+    // Match internally so Teachers can verify cleanly (NEVER returned to Parent before approval)
+    const matchedStudent = this.db.users.find(
+      (u) =>
+        u.role === 'STUDENT' &&
+        (u.id === cleanIdentifier || u.email === normalized)
+    );
+
+    const req: ParentLinkRequest = {
+      id: `link-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      parentId: parent.id,
+      parentName: parent.name,
+      parentEmail: parent.email,
+      requestedStudentIdentifier: cleanIdentifier,
+      matchedStudentId: matchedStudent?.id,
+      matchedStudentName: matchedStudent?.name,
+      matchedStudentGrade: matchedStudent?.grade,
+      status: 'PENDING',
+      createdAt: new Date().toISOString(),
+    };
+
+    this.db.linkRequests.unshift(req);
+    this.persist();
+    return { request: req };
+  }
+
+  // Parent-safe view: strips matched student details so parents cannot enumerate accounts
+  public listLinkRequestsForParent(parentId: string): Array<{
+    id: string;
+    requestedStudentIdentifier: string;
+    status: LinkRequestStatus;
+    createdAt: string;
+    reviewedAt?: string;
+  }> {
+    return this.db.linkRequests
+      .filter((r) => r.parentId === parentId)
+      .map((r) => ({
+        id: r.id,
+        requestedStudentIdentifier: r.requestedStudentIdentifier,
+        status: r.status,
+        createdAt: r.createdAt,
+        reviewedAt: r.reviewedAt,
+      }));
+  }
+
+  public listAllLinkRequests(): ParentLinkRequest[] {
+    return this.db.linkRequests.slice();
+  }
+
+  public approveLinkRequest(
+    requestId: string,
+    teacherEmail: string
+  ): { request?: ParentLinkRequest; parent?: SafeUser; student?: SafeUser; error?: string } {
+    const req = this.db.linkRequests.find((r) => r.id === requestId);
+    if (!req) return { error: 'Link request not found.' };
+    if (req.status !== 'PENDING') return { error: 'This request has already been reviewed.' };
+
+    const identifier = req.matchedStudentId || req.requestedStudentIdentifier;
+    const linkResult = this.linkParentToStudent(req.parentId, identifier);
+    if (linkResult.error || !linkResult.parent || !linkResult.student) {
+      return {
+        error: linkResult.error || 'Could not find a matching student account to link.',
+      };
+    }
+
+    req.status = 'APPROVED';
+    req.matchedStudentId = linkResult.student.id;
+    req.matchedStudentName = linkResult.student.name;
+    req.matchedStudentGrade = linkResult.student.grade;
+    req.reviewedAt = new Date().toISOString();
+    req.reviewedBy = teacherEmail;
+    this.persist();
+
+    return { request: req, parent: linkResult.parent, student: linkResult.student };
+  }
+
+  public declineLinkRequest(
+    requestId: string,
+    teacherEmail: string
+  ): { request?: ParentLinkRequest; error?: string } {
+    const req = this.db.linkRequests.find((r) => r.id === requestId);
+    if (!req) return { error: 'Link request not found.' };
+    if (req.status !== 'PENDING') return { error: 'This request has already been reviewed.' };
+
+    req.status = 'DECLINED';
+    req.reviewedAt = new Date().toISOString();
+    req.reviewedBy = teacherEmail;
+    this.persist();
+    return { request: req };
   }
 
   public createSession(user: StoredUser): { token: string; expiresAt: string } {

@@ -1,6 +1,7 @@
 import {
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   updateDoc,
   addDoc,
@@ -16,12 +17,12 @@ import { db, auth, OperationType, handleFirestoreError } from './firebase';
 import { Student } from '../types';
 import { puzzleStreakService } from './puzzleStreakService';
 
-const ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
+const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 function sanitizeId(raw: string | undefined, fallback = 'general'): string {
   const cleaned = String(raw || fallback)
     .trim()
-    .replace(/[^a-zA-Z0-9_\-]/g, '-')
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
     .slice(0, 64);
   return ID_PATTERN.test(cleaned) && cleaned.length > 0 ? cleaned : fallback;
 }
@@ -117,6 +118,9 @@ export interface FirestoreQuizAttemptRecord {
 }
 
 class FirestoreService {
+  // Serialize profile syncs per UID so rapid/duplicate calls never race getDoc -> setDoc
+  private profileSyncQueues = new Map<string, Promise<void>>();
+
   private isReadyForWrites(): string | null {
     const user = auth.currentUser;
     if (!user || !user.uid || !user.emailVerified) return null;
@@ -127,7 +131,7 @@ class FirestoreService {
    * Create or update the authenticated student's summary document in Firestore
    * without overwriting accumulated server metrics (studyTimeSeconds, quiz counts).
    */
-  public async syncStudentProfile(
+  public syncStudentProfile(
     student: Student,
     overrides?: {
       completedLessonsDelta?: number;
@@ -140,7 +144,40 @@ class FirestoreService {
     }
   ): Promise<void> {
     const uid = this.isReadyForWrites();
-    if (!uid) return;
+    if (!uid) return Promise.resolve();
+
+    const prev = this.profileSyncQueues.get(uid) || Promise.resolve();
+    const next = prev
+      .catch(() => {
+        // Keep queue alive even if an earlier write errored
+      })
+      .then(() => this.performSyncStudentProfile(uid, student, overrides));
+
+    this.profileSyncQueues.set(uid, next);
+    return next.finally(() => {
+      if (this.profileSyncQueues.get(uid) === next) {
+        this.profileSyncQueues.delete(uid);
+      }
+    });
+  }
+
+  private async performSyncStudentProfile(
+    uid: string,
+    student: Student,
+    overrides?: {
+      completedLessonsDelta?: number;
+      studyTimeDeltaSeconds?: number;
+      quizAttemptsDelta?: number;
+      quizCorrectDelta?: number;
+      currentStreak?: number;
+      bestStreak?: number;
+      totalPuzzlesSolved?: number;
+    }
+  ): Promise<void> {
+    // Re-check auth state in case user signed out while queued
+    if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+      return;
+    }
 
     const path = `students/${uid}`;
     const ref = doc(db, 'students', uid);
@@ -153,74 +190,100 @@ class FirestoreService {
     const safeLang = student.language === 'Hindi' ? 'Hindi' : 'English';
     const safeSubject = student.activeSubject === 'ENGLISH' ? 'ENGLISH' : 'MATH';
 
+    const buildUpdatePayload = (): Record<string, any> => {
+      const payload: Record<string, any> = {
+        studentId: sanitizeId(student.id, uid),
+        name: clampString(student.name, 100, 'Learner'),
+        grade: safeGrade,
+        language: safeLang,
+        activeSubject: safeSubject,
+        activeSkillId: sanitizeId(student.activeSkillId, 'num-rec'),
+        creditPoints: Math.round(clampNumber(student.creditPoints, 0, 10000000)),
+        completedActivitiesCount: Math.round(
+          clampNumber(student.completedActivitiesCount, 0, 1000000)
+        ),
+        currentStreak: Math.round(
+          clampNumber(overrides?.currentStreak ?? streak.currentStreak, 0, 10000)
+        ),
+        bestStreak: Math.round(clampNumber(overrides?.bestStreak ?? streak.bestStreak, 0, 10000)),
+        totalPuzzlesSolved: Math.round(
+          clampNumber(overrides?.totalPuzzlesSolved ?? streak.totalPuzzlesSolved, 0, 1000000)
+        ),
+        masteredSkillCount: Math.round(clampNumber(masteredSkillCount, 0, 1000)),
+        lastActiveDate: todayIsoDate(),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (overrides?.completedLessonsDelta && overrides.completedLessonsDelta > 0) {
+        payload.completedLessonsCount = increment(Math.floor(overrides.completedLessonsDelta));
+      }
+      if (overrides?.studyTimeDeltaSeconds && overrides.studyTimeDeltaSeconds > 0) {
+        payload.studyTimeSeconds = increment(Math.floor(overrides.studyTimeDeltaSeconds));
+      }
+      if (overrides?.quizAttemptsDelta && overrides.quizAttemptsDelta > 0) {
+        payload.quizAttemptsCount = increment(Math.floor(overrides.quizAttemptsDelta));
+      }
+      if (overrides?.quizCorrectDelta && overrides.quizCorrectDelta > 0) {
+        payload.quizCorrectCount = increment(Math.floor(overrides.quizCorrectDelta));
+      }
+      return payload;
+    };
+
+    const buildCreatePayload = (): Record<string, any> => ({
+      ownerId: uid,
+      studentId: sanitizeId(student.id, uid),
+      name: clampString(student.name, 100, 'Learner'),
+      grade: safeGrade,
+      language: safeLang,
+      activeSubject: safeSubject,
+      activeSkillId: sanitizeId(student.activeSkillId, 'num-rec'),
+      creditPoints: Math.round(clampNumber(student.creditPoints, 0, 10000000)),
+      completedActivitiesCount: Math.round(
+        clampNumber(student.completedActivitiesCount, 0, 1000000)
+      ),
+      completedLessonsCount: Math.round(clampNumber(overrides?.completedLessonsDelta ?? 0, 0, 100000)),
+      studyTimeSeconds: Math.round(clampNumber(overrides?.studyTimeDeltaSeconds ?? 0, 0, 100000000)),
+      quizAttemptsCount: Math.round(clampNumber(overrides?.quizAttemptsDelta ?? 0, 0, 1000000)),
+      quizCorrectCount: Math.round(clampNumber(overrides?.quizCorrectDelta ?? 0, 0, 1000000)),
+      currentStreak: Math.round(
+        clampNumber(overrides?.currentStreak ?? streak.currentStreak, 0, 10000)
+      ),
+      bestStreak: Math.round(clampNumber(overrides?.bestStreak ?? streak.bestStreak, 0, 10000)),
+      totalPuzzlesSolved: Math.round(
+        clampNumber(overrides?.totalPuzzlesSolved ?? streak.totalPuzzlesSolved, 0, 1000000)
+      ),
+      masteredSkillCount: Math.round(clampNumber(masteredSkillCount, 0, 1000)),
+      lastActiveDate: todayIsoDate(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    let op: OperationType = OperationType.GET;
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
-        await setDoc(ref, {
-          ownerId: uid,
-          studentId: sanitizeId(student.id, uid),
-          name: clampString(student.name, 100, 'Learner'),
-          grade: safeGrade,
-          language: safeLang,
-          activeSubject: safeSubject,
-          activeSkillId: sanitizeId(student.activeSkillId, 'num-rec'),
-          creditPoints: clampNumber(student.creditPoints, 0, 10000000),
-          completedActivitiesCount: clampNumber(student.completedActivitiesCount, 0, 1000000),
-          completedLessonsCount: clampNumber(overrides?.completedLessonsDelta ?? 0, 0, 100000),
-          studyTimeSeconds: clampNumber(overrides?.studyTimeDeltaSeconds ?? 0, 0, 100000000),
-          quizAttemptsCount: clampNumber(overrides?.quizAttemptsDelta ?? 0, 0, 1000000),
-          quizCorrectCount: clampNumber(overrides?.quizCorrectDelta ?? 0, 0, 1000000),
-          currentStreak: clampNumber(overrides?.currentStreak ?? streak.currentStreak, 0, 10000),
-          bestStreak: clampNumber(overrides?.bestStreak ?? streak.bestStreak, 0, 10000),
-          totalPuzzlesSolved: clampNumber(
-            overrides?.totalPuzzlesSolved ?? streak.totalPuzzlesSolved,
-            0,
-            1000000
-          ),
-          masteredSkillCount: clampNumber(masteredSkillCount, 0, 1000),
-          lastActiveDate: todayIsoDate(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        op = OperationType.CREATE;
+        try {
+          await setDoc(ref, buildCreatePayload());
+        } catch (createErr: any) {
+          // If the document was just created by another tab/session (stale cache),
+          // retry cleanly as an update without modifying immutable createdAt/ownerId.
+          if (createErr?.code === 'permission-denied') {
+            const freshSnap = await getDocFromServer(ref);
+            if (freshSnap.exists()) {
+              op = OperationType.UPDATE;
+              await updateDoc(ref, buildUpdatePayload());
+              return;
+            }
+          }
+          throw createErr;
+        }
       } else {
-        const updatePayload: Record<string, any> = {
-          studentId: sanitizeId(student.id, uid),
-          name: clampString(student.name, 100, 'Learner'),
-          grade: safeGrade,
-          language: safeLang,
-          activeSubject: safeSubject,
-          activeSkillId: sanitizeId(student.activeSkillId, 'num-rec'),
-          creditPoints: clampNumber(student.creditPoints, 0, 10000000),
-          completedActivitiesCount: clampNumber(student.completedActivitiesCount, 0, 1000000),
-          currentStreak: clampNumber(overrides?.currentStreak ?? streak.currentStreak, 0, 10000),
-          bestStreak: clampNumber(overrides?.bestStreak ?? streak.bestStreak, 0, 10000),
-          totalPuzzlesSolved: clampNumber(
-            overrides?.totalPuzzlesSolved ?? streak.totalPuzzlesSolved,
-            0,
-            1000000
-          ),
-          masteredSkillCount: clampNumber(masteredSkillCount, 0, 1000),
-          lastActiveDate: todayIsoDate(),
-          updatedAt: serverTimestamp(),
-        };
-
-        if (overrides?.completedLessonsDelta && overrides.completedLessonsDelta > 0) {
-          updatePayload.completedLessonsCount = increment(Math.floor(overrides.completedLessonsDelta));
-        }
-        if (overrides?.studyTimeDeltaSeconds && overrides.studyTimeDeltaSeconds > 0) {
-          updatePayload.studyTimeSeconds = increment(Math.floor(overrides.studyTimeDeltaSeconds));
-        }
-        if (overrides?.quizAttemptsDelta && overrides.quizAttemptsDelta > 0) {
-          updatePayload.quizAttemptsCount = increment(Math.floor(overrides.quizAttemptsDelta));
-        }
-        if (overrides?.quizCorrectDelta && overrides.quizCorrectDelta > 0) {
-          updatePayload.quizCorrectCount = increment(Math.floor(overrides.quizCorrectDelta));
-        }
-
-        await updateDoc(ref, updatePayload);
+        op = OperationType.UPDATE;
+        await updateDoc(ref, buildUpdatePayload());
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
+      handleFirestoreError(error, op, path);
     }
   }
 

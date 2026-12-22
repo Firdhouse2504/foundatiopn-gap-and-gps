@@ -9,13 +9,13 @@
           "type": "string",
           "description": "Firebase Auth UID owning this student profile",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "studentId": {
           "type": "string",
           "description": "Application student record identifier",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "name": {
           "type": "string",
@@ -37,7 +37,7 @@
         "activeSkillId": {
           "type": "string",
           "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "creditPoints": {
           "type": "number",
@@ -115,12 +115,12 @@
         "ownerId": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "studentId": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "studentName": {
           "type": "string",
@@ -190,12 +190,12 @@
         "ownerId": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "studentId": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "studentName": {
           "type": "string",
@@ -204,7 +204,7 @@
         "skillId": {
           "type": "string",
           "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "attemptType": {
           "type": "string",
@@ -263,7 +263,7 @@
         "uid": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "displayName": {
           "type": "string",
@@ -272,7 +272,7 @@
         "addedBy": {
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "createdAt": {
           "type": "string",

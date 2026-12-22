@@ -41,15 +41,15 @@ export const JourneyView: React.FC<JourneyViewProps> = ({
       {/* Title & Subtitle */}
       <div className="text-center mb-6 w-full flex flex-col items-center">
         <h2 className="text-3xl sm:text-4xl font-black text-slate-900 mb-1 tracking-tight">
-          Learning GPS Map 🗺️
+          My Progress ⭐
         </h2>
         <p className="text-base text-slate-600 font-medium">
           {currentSubject === 'ENGLISH'
-            ? 'English Grammar Progression: Basic ➔ Intermediate ➔ Advance'
-            : 'Foundational Math Step-by-Step Mastery Path'}
+            ? 'See every English step you have finished and what comes next!'
+            : 'See every Maths step you have finished and what comes next!'}
         </p>
 
-        {/* Subject Switcher Pill on Journey */}
+        {/* Subject Switcher Pill */}
         <div className="flex items-center bg-slate-100 p-1 rounded-2xl border border-slate-200 shadow-inner mt-4">
           <button
             onClick={() => handleToggleSubject('MATH')}
@@ -60,7 +60,7 @@ export const JourneyView: React.FC<JourneyViewProps> = ({
             }`}
           >
             <span>🔢</span>
-            <span>Math Roadmap</span>
+            <span>Maths</span>
           </button>
           <button
             onClick={() => handleToggleSubject('ENGLISH')}
@@ -71,7 +71,7 @@ export const JourneyView: React.FC<JourneyViewProps> = ({
             }`}
           >
             <span>📖</span>
-            <span>English Grammar (Basic-to-Advance)</span>
+            <span>English</span>
           </button>
         </div>
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { User } from 'firebase/auth';
 import {
   onFirebaseAuthChange,
@@ -17,12 +17,25 @@ export const FirestoreSyncCard: React.FC<FirestoreSyncCardProps> = ({ student })
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const syncedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     return onFirebaseAuthChange((user) => {
       setFbUser(user);
-      if (user && student) {
-        void firestoreService.syncStudentProfile(student);
+      if (!user) {
+        syncedUidRef.current = null;
+        return;
+      }
+      if (student && syncedUidRef.current !== user.uid) {
+        syncedUidRef.current = user.uid;
+        void firestoreService.syncStudentProfile(student).catch((err: any) => {
+          syncedUidRef.current = null;
+          setErrorMsg(
+            err?.message?.includes('permission')
+              ? 'Could not sync profile to Cloud Firestore. Please sign out and sign in again.'
+              : 'Could not sync profile to Cloud Firestore.'
+          );
+        });
       }
     });
   }, [student]);
@@ -33,11 +46,13 @@ export const FirestoreSyncCard: React.FC<FirestoreSyncCardProps> = ({ student })
     try {
       const user = await signInWithFirebaseGoogle();
       setFbUser(user);
-      if (student) {
+      if (student && syncedUidRef.current !== user.uid) {
+        syncedUidRef.current = user.uid;
         await firestoreService.syncStudentProfile(student);
       }
       soundService.playSuccessChime();
     } catch (err: any) {
+      syncedUidRef.current = null;
       setErrorMsg(err?.message || 'Could not complete Google Sign-In. Please allow pop-ups and try again.');
     } finally {
       setIsConnecting(false);
@@ -46,36 +61,37 @@ export const FirestoreSyncCard: React.FC<FirestoreSyncCardProps> = ({ student })
 
   const handleSignOut = async () => {
     soundService.playTapSound();
+    syncedUidRef.current = null;
     await signOutFirebase();
     setFbUser(null);
   };
 
   return (
-    <div className="bg-white rounded-3xl p-6 sm:p-7 border border-slate-200 shadow-sm space-y-4">
+    <div className="bg-white rounded-3xl p-6 border border-blue-100 shadow-sm space-y-3">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
-            <span className="material-symbols-outlined text-2xl">cloud_done</span>
+          <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+            <span className="text-2xl">{fbUser ? '☁️' : '💾'}</span>
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="font-bold text-lg text-slate-900 leading-tight">
-                Cloud Firestore Sync
+              <h3 className="font-bold text-base text-slate-900 leading-tight">
+                Save My Progress Online
               </h3>
               <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                   fbUser
                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                     : 'bg-slate-100 text-slate-600 border-slate-200'
                 }`}
               >
-                {fbUser ? 'Live' : 'Not Connected'}
+                {fbUser ? 'Saved' : 'Optional'}
               </span>
             </div>
             <p className="text-xs text-slate-500 font-medium">
               {fbUser
-                ? `Signed in via Firebase Auth (${fbUser.email || fbUser.displayName})`
-                : 'Sign in with Google via Firebase Authentication to automatically save study time, lessons, quizzes, and streaks in Cloud Firestore.'}
+                ? `Your stars and lessons are safely saved (${fbUser.email || fbUser.displayName}).`
+                : 'Sign in with Google to keep your stars, lessons, and streaks safe online.'}
             </p>
           </div>
         </div>

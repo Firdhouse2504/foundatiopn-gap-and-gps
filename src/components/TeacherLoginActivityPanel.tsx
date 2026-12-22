@@ -200,6 +200,27 @@ export const TeacherLoginActivityPanel: React.FC = () => {
     }
   };
 
+  const [isRetrying, setIsRetrying] = useState(false);
+
+  const handleRetryWebhook = async () => {
+    setNotice(null);
+    setIsRetrying(true);
+    try {
+      const res = await teacherFetch('/api/teacher/login-activity/retry-failed', {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        setNotice({ type: 'error', text: res.data?.error || 'Could not retry failed syncs.' });
+      } else {
+        soundService.playSuccessChime();
+        setNotice({ type: 'success', text: res.data?.message || 'Retried pending login records.' });
+      }
+      await fetchActivity();
+    } finally {
+      setIsRetrying(false);
+    }
+  };
+
   const handleTestWebhook = async () => {
     setNotice(null);
     setIsTestingWebhook(true);
@@ -237,13 +258,17 @@ export const TeacherLoginActivityPanel: React.FC = () => {
     }
   };
 
+  const isAutoSyncConfigured = Boolean(config?.webhookConfigured);
+  const isSheetLinkConfigured = Boolean(config?.spreadsheetUrl);
+  const unsyncedCount = stats.pending + stats.failed;
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
+    <div className="space-y-5">
       {/* Header & Actions */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
               <span className="material-symbols-outlined text-2xl">fact_check</span>
             </div>
             <div>
@@ -251,12 +276,24 @@ export const TeacherLoginActivityPanel: React.FC = () => {
                 <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
                   Student Login Activity
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-50 text-amber-800 border border-amber-200">
-                  Teacher Only
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                    isAutoSyncConfigured
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : isSheetLinkConfigured
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {isAutoSyncConfigured
+                    ? 'Auto-Sync Active'
+                    : isSheetLinkConfigured
+                    ? 'Manual Sync Only'
+                    : 'Sheets Not Connected'}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-500 font-medium">
-                Every successful student login is securely recorded and synced to your connected Google Sheet.
+                Successful student logins recorded newest-first. Visible only to Class Teachers.
               </p>
             </div>
           </div>
@@ -274,21 +311,37 @@ export const TeacherLoginActivityPanel: React.FC = () => {
               <span>Google Sheets Setup</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleSyncToSheet}
-              disabled={isSyncing}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-xs"
-            >
-              <span className={`material-symbols-outlined text-base ${isSyncing ? 'animate-spin' : ''}`}>
-                sync
-              </span>
-              <span>{isSyncing ? 'Syncing...' : `Sync to Sheet (${stats.pending + stats.failed})`}</span>
-            </button>
+            {isAutoSyncConfigured && unsyncedCount > 0 && (
+              <button
+                type="button"
+                onClick={handleRetryWebhook}
+                disabled={isRetrying}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-xs"
+              >
+                <span className={`material-symbols-outlined text-base ${isRetrying ? 'animate-spin' : ''}`}>
+                  sync
+                </span>
+                <span>{isRetrying ? 'Retrying...' : `Retry Sync (${unsyncedCount})`}</span>
+              </button>
+            )}
 
-            {config?.spreadsheetUrl && (
+            {!isAutoSyncConfigured && isSheetLinkConfigured && (
+              <button
+                type="button"
+                onClick={handleSyncToSheet}
+                disabled={isSyncing}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-xs"
+              >
+                <span className={`material-symbols-outlined text-base ${isSyncing ? 'animate-spin' : ''}`}>
+                  sync
+                </span>
+                <span>{isSyncing ? 'Syncing...' : `Sync Pending (${unsyncedCount})`}</span>
+              </button>
+            )}
+
+            {isSheetLinkConfigured && (
               <a
-                href={config.spreadsheetUrl}
+                href={config!.spreadsheetUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center gap-1.5"
@@ -307,6 +360,28 @@ export const TeacherLoginActivityPanel: React.FC = () => {
             </a>
           </div>
         </div>
+
+        {/* Clear honest setup status banner when Google Sheets is not configured yet */}
+        {!isAutoSyncConfigured && !isSheetLinkConfigured && (
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <span className="material-symbols-outlined text-amber-700 text-xl shrink-0">info</span>
+              <div>
+                <p className="text-sm font-bold text-amber-950">Google Sheets is not connected yet</p>
+                <p className="text-xs text-amber-800">
+                  Student logins are still safely saved here. Click <strong>Google Sheets Setup</strong> to link your existing spreadsheet for automatic syncing.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowConfig(true)}
+              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              Set Up Now
+            </button>
+          </div>
+        )}
 
         {/* Notice Banner */}
         {notice && (

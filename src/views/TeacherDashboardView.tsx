@@ -1,637 +1,811 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Student, SubjectType } from '../types';
-import { TEACHER_CLASS_LEARNERS } from '../data/skillsData';
+import { FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
-import { apiService } from '../services/apiService';
+import { authService, AuthUser } from '../services/authService';
 import { TeacherFirestorePanel } from '../components/TeacherFirestorePanel';
 import { TeacherAccountApprovalsPanel } from '../components/TeacherAccountApprovalsPanel';
 import { TeacherLoginActivityPanel } from '../components/TeacherLoginActivityPanel';
-import { AuthUser } from '../services/authService';
 
 interface TeacherDashboardViewProps {
-  student: Student;
+  student?: Student;
   authUser?: AuthUser | null;
   onLogout: () => void;
+}
+
+type TeacherTab = 'OVERVIEW' | 'STUDENTS' | 'GAPS' | 'LOGIN_ACTIVITY' | 'ACCOUNTS';
+
+interface StudentSummary {
+  id: string;
+  name: string;
+  email: string;
+  grade: string;
+  language: string;
+  creditPoints: number;
+  completedLessonsCount: number;
+  learningTimeMinutes: number;
+  overallProgress: number;
+  mathProgress: number;
+  englishProgress: number;
+  mathAccuracy: number | null;
+  englishAccuracy: number | null;
+  masteredSkillIds: string[];
+  needsSupportSkillIds: string[];
+  activeSkillId: string;
+  needsSupport: boolean;
+  isActive: boolean;
+  lastActiveAt: string;
+  sessionCount: number;
+  metrics: {
+    totalAttempts: number;
+    correctCount: number;
+    accuracyRate: number;
+  };
+  recentAttempts: Array<{
+    id: string;
+    skillId: string;
+    questionPrompt?: string;
+    isCorrect: boolean;
+    timestamp: string;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    eventType: string;
+    skillId?: string;
+    timestamp: string;
+  }>;
+}
+
+interface GapItem {
+  skillId: string;
+  subject: 'MATH' | 'ENGLISH';
+  totalAttempts: number;
+  correctAttempts: number;
+  accuracyPercent: number;
+  affectedStudents: Array<{ id: string; name: string; grade: string }>;
+  needsAttention: boolean;
+}
+
+interface MasteredCountItem {
+  skillId: string;
+  subject: 'MATH' | 'ENGLISH';
+  count: number;
+}
+
+interface TeacherDashboardData {
+  summary: {
+    totalRegisteredStudents: number;
+    activeStudents: number;
+    studentsNeedingSupport: number;
+    overallProgressPercent: number;
+    mathPerformancePercent: number;
+    englishPerformancePercent: number;
+    totalAttempts: number;
+    mathAttemptsCount: number;
+    englishAttemptsCount: number;
+  };
+  students: StudentSummary[];
+  learningGaps: GapItem[];
+  allSkillStats: GapItem[];
+  masteredSkillCounts: MasteredCountItem[];
+}
+
+const TEACHING_TIPS: Record<string, string> = {
+  'num-rec': 'Use flash cards and number lines to anchor two-digit naming.',
+  counting: 'Run quick 2-minute skip-counting warmups by 2s, 5s, and 10s.',
+  'num-comp': 'Model comparing the tens place first before looking at ones.',
+  'place-val': 'Use base-ten blocks or bundles of ten sticks for visual decomposition.',
+  addition: 'Revisit regrouping tens and ones with concrete column examples.',
+  subtraction: 'Practice borrowing with visual unbundling before abstract steps.',
+  multiplication: 'Draw equal-row arrays to connect multiplication to repeated addition.',
+  division: 'Use fair-sharing stories with small counters before written division.',
+  'nouns-pronouns': 'Sort classroom words into Person, Place, Animal, or Thing before replacing with pronouns.',
+  'articles-plurals': 'Contrast vowel and consonant sounds orally for a/an, then practice -s/-es rules.',
+  adjectives: 'Ask students to add two describing words to simple starter sentences.',
+  'verbs-tenses': 'Pair present and past sentences side-by-side ("Today I walk / Yesterday I walked").',
+  prepositions: 'Use physical desk/book placement games to reinforce in, on, under, and between.',
+  'sentence-building': 'Have students check every sentence for Subject + Verb + Capital + Full stop.',
+  conjunctions: 'Practice combining pairs of short sentences using and, but, because, and so.',
+  'adverbs-comparison': 'Contrast adjectives and -ly adverbs in short action sentences.',
+  'punctuation-dialogue': 'Read dialogue lines aloud so students hear where commas and quotes belong.',
+};
+
+function getSkillName(skillId?: string): string {
+  if (!skillId) return 'General Skill';
+  return FOUNDATIONAL_SKILLS.find((s) => s.id === skillId)?.name || skillId.replace(/-/g, ' ');
+}
+
+function formatDate(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   authUser,
   onLogout,
 }) => {
-  const [selectedGapSkill, setSelectedGapSkill] = useState<string | null>(null);
-  const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<'ALL' | SubjectType>('ALL');
-  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'LOGIN_ACTIVITY' | 'BACKEND_DATA' | 'APPROVALS'>('OVERVIEW');
-  const [backendOverview, setBackendOverview] = useState<any>(null);
-  const [backendAttempts, setBackendAttempts] = useState<any[]>([]);
-  const [backendEvents, setBackendEvents] = useState<any[]>([]);
-  const [isLoadingData, setIsLoadingData] = useState(false);
+  const [activeTab, setActiveTab] = useState<TeacherTab>('OVERVIEW');
+  const [dashboard, setDashboard] = useState<TeacherDashboardData | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const filteredStudents = TEACHER_CLASS_LEARNERS.filter((s) => {
-    const matchesSubject = selectedSubjectFilter === 'ALL' || s.subject === selectedSubjectFilter;
-    const matchesGap = !selectedGapSkill || s.strugglingSkill === selectedGapSkill;
-    return matchesSubject && matchesGap;
-  });
+  const [studentSearch, setStudentSearch] = useState('');
+  const [selectedStudent, setSelectedStudent] = useState<StudentSummary | null>(null);
+  const [gapSubjectFilter, setGapSubjectFilter] = useState<'ALL' | SubjectType>('ALL');
+  const [showFirestoreDrawer, setShowFirestoreDrawer] = useState(false);
 
-  const fetchBackendData = async () => {
-    setIsLoadingData(true);
+  const loadDashboard = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
     try {
-      const [overview, attempts, events] = await Promise.all([
-        apiService.getDataOverview(),
-        apiService.getAttempts(30),
-        apiService.getEvents(30),
-      ]);
-      setBackendOverview(overview);
-      setBackendAttempts(attempts);
-      setBackendEvents(events);
-    } catch {
-      // Handle gracefully
+      const data = await authService.getTeacherDashboard();
+      setDashboard(data as TeacherDashboardData);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Unable to load classroom data.');
     } finally {
-      setIsLoadingData(false);
+      setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchBackendData();
-    const interval = setInterval(fetchBackendData, 8000);
-    return () => clearInterval(interval);
   }, []);
 
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  const students = dashboard?.students || [];
+  const summary = dashboard?.summary || {
+    totalRegisteredStudents: 0,
+    activeStudents: 0,
+    studentsNeedingSupport: 0,
+    overallProgressPercent: 0,
+    mathPerformancePercent: 0,
+    englishPerformancePercent: 0,
+    totalAttempts: 0,
+    mathAttemptsCount: 0,
+    englishAttemptsCount: 0,
+  };
+
+  const filteredStudents = students.filter((s) => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      s.id.toLowerCase().includes(q) ||
+      s.grade.toLowerCase().includes(q) ||
+      s.email.toLowerCase().includes(q)
+    );
+  });
+
+  const filteredGaps = (dashboard?.learningGaps || []).filter(
+    (g) => gapSubjectFilter === 'ALL' || g.subject === gapSubjectFilter
+  );
+
+  const filteredMastered = (dashboard?.masteredSkillCounts || []).filter(
+    (m) => gapSubjectFilter === 'ALL' || m.subject === gapSubjectFilter
+  );
+
+  const tabs: Array<{ id: TeacherTab; label: string; icon: string }> = [
+    { id: 'OVERVIEW', label: 'Class Overview', icon: 'dashboard' },
+    { id: 'STUDENTS', label: 'Student Management', icon: 'groups' },
+    { id: 'GAPS', label: 'Learning Gap Analysis', icon: 'analytics' },
+    { id: 'LOGIN_ACTIVITY', label: 'Student Login Activity', icon: 'fact_check' },
+    { id: 'ACCOUNTS', label: 'Account Management', icon: 'admin_panel_settings' },
+  ];
+
   return (
-    <div className="flex-1 w-full max-w-5xl mx-auto px-4 md:px-8 py-6 pb-28 flex flex-col gap-6">
-      {/* Top Banner */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between bg-amber-50 p-4 rounded-2xl border border-amber-200 gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
-            <span className="material-symbols-outlined fill text-xl">school</span>
+    <div className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 py-6 pb-20 flex flex-col gap-6">
+      {/* Professional Slate & Indigo Header */}
+      <header className="bg-slate-900 text-white p-5 rounded-3xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-indigo-500 text-white flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined fill text-2xl">school</span>
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <p className="text-sm font-bold text-amber-950">
-                Class Teacher Dashboard {authUser ? `• ${authUser.name}` : ''}
-              </p>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Backend Live
-              </span>
-            </div>
-            <p className="text-xs text-amber-800 font-medium">
-              Real-time gap diagnosis, telemetry collection & authorized account approvals
+            <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+              Class Teacher Console
             </p>
-          </div>
-        </div>
-        <button
-          onClick={() => {
-            soundService.playTapSound();
-            onLogout();
-          }}
-          className="px-4 py-2 bg-white hover:bg-red-50 text-red-600 font-bold text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5 border border-red-200 cursor-pointer shrink-0"
-        >
-          <span className="material-symbols-outlined text-sm">logout</span>
-          <span>Logout</span>
-        </button>
-      </div>
-
-      {/* View Switcher Tabs */}
-      <div className="flex items-center justify-between border-b border-slate-200 pb-2 flex-wrap gap-3">
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            onClick={() => {
-              soundService.playTapSound();
-              setActiveTab('OVERVIEW');
-            }}
-            className={`px-4 py-2 rounded-xl font-bold text-sm transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'OVERVIEW'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <span className="material-symbols-outlined text-lg">dashboard</span>
-            <span>Class Overview</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playTapSound();
-              setActiveTab('BACKEND_DATA');
-              fetchBackendData();
-            }}
-            className={`px-4 py-2 rounded-xl font-bold text-sm transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'BACKEND_DATA'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <span className="material-symbols-outlined text-lg">database</span>
-            <span>Live Data Collection Backend</span>
-            {backendAttempts.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-amber-400 text-slate-950 rounded-full text-[10px] font-black">
-                {backendAttempts.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playTapSound();
-              setActiveTab('LOGIN_ACTIVITY');
-            }}
-            className={`px-4 py-2 rounded-xl font-bold text-sm transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'LOGIN_ACTIVITY'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <span className="material-symbols-outlined text-lg">fact_check</span>
-            <span>Student Logins</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playTapSound();
-              setActiveTab('APPROVALS');
-            }}
-            className={`px-4 py-2 rounded-xl font-bold text-sm transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'APPROVALS'
-                ? 'bg-amber-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <span className="material-symbols-outlined text-lg">admin_panel_settings</span>
-            <span>Account Approvals</span>
-          </button>
-        </div>
-
-        {/* Subject Filter Pills */}
-        {activeTab === 'OVERVIEW' && (
-          <div className="flex items-center bg-slate-100 p-1 rounded-2xl border border-slate-200">
-            <button
-              onClick={() => setSelectedSubjectFilter('ALL')}
-              className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
-                selectedSubjectFilter === 'ALL'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              All Subjects
-            </button>
-            <button
-              onClick={() => setSelectedSubjectFilter('MATH')}
-              className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition-all cursor-pointer ${
-                selectedSubjectFilter === 'MATH'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <span>🔢</span>
-              <span>Math</span>
-            </button>
-            <button
-              onClick={() => setSelectedSubjectFilter('ENGLISH')}
-              className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition-all cursor-pointer ${
-                selectedSubjectFilter === 'ENGLISH'
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <span>📖</span>
-              <span>English</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {activeTab === 'OVERVIEW' ? (
-        <>
-          {/* Header Section */}
-          <div>
-            <h1 className="text-3xl sm:text-4xl font-black text-slate-900 mb-1 tracking-tight">
-              Class Overview
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight">
+              {authUser?.name ? `${authUser.name}` : 'Class Teacher Dashboard'}
             </h1>
-            <p className="text-base text-slate-600 font-medium">
-              Real-time foundational gap detection and mastery tracking across Numeracy & English Literacy.
+            <p className="text-xs text-slate-300 font-medium">
+              Live classroom progress, learning gaps, login logs, and family approvals
             </p>
           </div>
+        </div>
 
-          {/* Top Metric Cards (Bento Style) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
-              <span className="font-black text-3xl sm:text-4xl text-blue-600 tracking-tight">32</span>
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mt-2">
-                Total Learners
-              </span>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => void loadDashboard()}
+            disabled={isLoading}
+            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs rounded-xl border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <span className={`material-symbols-outlined text-base ${isLoading ? 'animate-spin' : ''}`}>
+              refresh
+            </span>
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundService.playTapSound();
+              onLogout();
+            }}
+            className="px-4 py-2 bg-white/10 hover:bg-red-500/20 text-white hover:text-red-200 font-bold text-xs rounded-xl border border-white/15 transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-sm">logout</span>
+            <span>Log Out</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Exactly 5 Clean Navigation Tabs */}
+      <nav className="flex items-center gap-2 border-b border-slate-200 pb-3 overflow-x-auto">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              soundService.playTapSound();
+              setActiveTab(tab.id);
+              if (tab.id === 'OVERVIEW' || tab.id === 'STUDENTS' || tab.id === 'GAPS') {
+                void loadDashboard();
+              }
+            }}
+            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
+              activeTab === tab.id
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span className="material-symbols-outlined text-lg">{tab.icon}</span>
+            <span>{tab.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {loadError && (activeTab === 'OVERVIEW' || activeTab === 'STUDENTS' || activeTab === 'GAPS') && (
+        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-semibold flex items-center gap-2">
+          <span className="material-symbols-outlined text-lg">error</span>
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {/* SECTION 1: CLASS OVERVIEW */}
+      {activeTab === 'OVERVIEW' && (
+        <div className="space-y-6">
+          {/* 6 Real KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Total Registered Students
+              </p>
+              <p className="text-3xl font-black text-slate-900">
+                {isLoading ? '—' : summary.totalRegisteredStudents}
+              </p>
+              <p className="text-xs text-slate-500 font-medium">Verified student accounts</p>
             </div>
 
-            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
-              <span className="font-black text-3xl sm:text-4xl text-green-600 tracking-tight">2 Subjects</span>
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mt-2">
-                Math & English
-              </span>
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Active Students
+              </p>
+              <p className="text-3xl font-black text-emerald-700">
+                {isLoading ? '—' : summary.activeStudents}
+              </p>
+              <p className="text-xs text-slate-500 font-medium">With recorded logins or practice</p>
             </div>
 
-            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
-              <span className="font-black text-3xl sm:text-4xl text-amber-600 tracking-tight">
-                {backendOverview?.summary?.totalAttempts ?? 18}
-              </span>
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mt-2">
-                Recorded Attempts
-              </span>
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Needs Support
+              </p>
+              <p className="text-3xl font-black text-amber-600">
+                {isLoading ? '—' : summary.studentsNeedingSupport}
+              </p>
+              <p className="text-xs text-slate-500 font-medium">Flagged from real quiz data</p>
             </div>
 
-            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
-              <span className="font-black text-3xl sm:text-4xl text-purple-600 tracking-tight">
-                {backendOverview?.summary?.accuracyPercent ?? 82}%
-              </span>
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mt-2">
-                Accuracy Rate
-              </span>
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Overall Progress
+              </p>
+              <p className="text-3xl font-black text-indigo-600">
+                {isLoading ? '—' : `${summary.overallProgressPercent}%`}
+              </p>
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 rounded-full transition-all"
+                  style={{ width: `${summary.overallProgressPercent}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Maths Performance
+              </p>
+              <p className="text-3xl font-black text-slate-900">
+                {isLoading
+                  ? '—'
+                  : summary.mathAttemptsCount > 0
+                  ? `${summary.mathPerformancePercent}%`
+                  : '—'}
+              </p>
+              <p className="text-xs text-slate-500 font-medium">
+                {summary.mathAttemptsCount > 0
+                  ? `${summary.mathAttemptsCount} attempt${summary.mathAttemptsCount === 1 ? '' : 's'}`
+                  : 'No Maths attempts yet'}
+              </p>
+            </div>
+
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                English Performance
+              </p>
+              <p className="text-3xl font-black text-slate-900">
+                {isLoading
+                  ? '—'
+                  : summary.englishAttemptsCount > 0
+                  ? `${summary.englishPerformancePercent}%`
+                  : '—'}
+              </p>
+              <p className="text-xs text-slate-500 font-medium">
+                {summary.englishAttemptsCount > 0
+                  ? `${summary.englishAttemptsCount} attempt${summary.englishAttemptsCount === 1 ? '' : 's'}`
+                  : 'No English attempts yet'}
+              </p>
             </div>
           </div>
 
-          {/* Learning Gaps Section */}
-          <section className="space-y-3">
-            <h3 className="text-xl font-black text-slate-900 flex items-center gap-2 tracking-tight">
-              <span className="material-symbols-outlined text-red-600">error_outline</span>
-              <span>Identified Learning Gaps</span>
-            </h3>
-
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden divide-y divide-slate-100">
-              {/* Gap Item 1: Math Place Value */}
-              {(selectedSubjectFilter === 'ALL' || selectedSubjectFilter === 'MATH') && (
-                <div
-                  onClick={() => {
-                    soundService.playTapSound();
-                    setSelectedGapSkill(selectedGapSkill === 'Place Value' ? null : 'Place Value');
-                  }}
-                  className={`p-5 flex justify-between items-center hover:bg-slate-50 transition-colors cursor-pointer ${
-                    selectedGapSkill === 'Place Value' ? 'bg-blue-50/50' : ''
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-black">
-                        MATH
-                      </span>
-                      <p className="font-bold text-lg text-slate-900">Place Value</p>
-                    </div>
-                    <p className="text-xs font-bold text-red-600 mt-0.5">
-                      Needs Support: 5 learners (Struggling with Tens & Ones decomposition)
-                    </p>
-                  </div>
-                  <span className="material-symbols-outlined text-slate-400">
-                    {selectedGapSkill === 'Place Value' ? 'expand_less' : 'chevron_right'}
-                  </span>
-                </div>
-              )}
-
-              {/* Gap Item 2: English Verbs & Tenses */}
-              {(selectedSubjectFilter === 'ALL' || selectedSubjectFilter === 'ENGLISH') && (
-                <div
-                  onClick={() => {
-                    soundService.playTapSound();
-                    setSelectedGapSkill(
-                      selectedGapSkill === 'Action Verbs & Tenses' ? null : 'Action Verbs & Tenses'
-                    );
-                  }}
-                  className={`p-5 flex justify-between items-center hover:bg-slate-50 transition-colors cursor-pointer ${
-                    selectedGapSkill === 'Action Verbs & Tenses' ? 'bg-indigo-50/50' : ''
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-black">
-                        ENGLISH
-                      </span>
-                      <p className="font-bold text-lg text-slate-900">Action Verbs & Tenses</p>
-                    </div>
-                    <p className="text-xs font-bold text-red-600 mt-0.5">
-                      Needs Support: 4 learners (Past tense regular/irregular suffix agreement)
-                    </p>
-                  </div>
-                  <span className="material-symbols-outlined text-slate-400">
-                    {selectedGapSkill === 'Action Verbs & Tenses' ? 'expand_less' : 'chevron_right'}
-                  </span>
-                </div>
-              )}
-
-              {/* Gap Item 3: Math Addition */}
-              {(selectedSubjectFilter === 'ALL' || selectedSubjectFilter === 'MATH') && (
-                <div
-                  onClick={() => {
-                    soundService.playTapSound();
-                    setSelectedGapSkill(selectedGapSkill === 'Addition' ? null : 'Addition');
-                  }}
-                  className={`p-5 flex justify-between items-center hover:bg-slate-50 transition-colors cursor-pointer ${
-                    selectedGapSkill === 'Addition' ? 'bg-blue-50/50' : ''
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-black">
-                        MATH
-                      </span>
-                      <p className="font-bold text-lg text-slate-900">Addition</p>
-                    </div>
-                    <p className="text-xs font-bold text-red-600 mt-0.5">
-                      Needs Support: 3 learners (Missing Place Value prerequisite)
-                    </p>
-                  </div>
-                  <span className="material-symbols-outlined text-slate-400">
-                    {selectedGapSkill === 'Addition' ? 'expand_less' : 'chevron_right'}
-                  </span>
-                </div>
-              )}
+          {/* Empty State or Quick Actions Row */}
+          {!isLoading && students.length === 0 ? (
+            <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center space-y-2">
+              <span className="material-symbols-outlined text-4xl text-slate-400">groups</span>
+              <h3 className="text-lg font-black text-slate-900">No students registered yet</h3>
+              <p className="text-sm text-slate-500 max-w-md mx-auto">
+                As soon as students register or you add them under Account Management, live classroom
+                progress and learning gaps will appear here.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('ACCOUNTS')}
+                className="mt-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Open Account Management
+              </button>
             </div>
-          </section>
-
-          {/* Student Roster Section */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xl font-black text-slate-900 tracking-tight">
-                {selectedGapSkill ? `Students in Focus: ${selectedGapSkill}` : 'Class Roster'}
-              </h3>
-              {selectedGapSkill && (
-                <button
-                  onClick={() => setSelectedGapSkill(null)}
-                  className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+          ) : (
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-black text-slate-900">Export Class Reports</h3>
+                <p className="text-xs text-slate-500">
+                  Download collected learning attempts and events for offline review.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <a
+                  href="/api/data/export/csv"
+                  download
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
                 >
-                  Show All Students
-                </button>
-              )}
+                  <span className="material-symbols-outlined text-base">download</span>
+                  <span>Export CSV</span>
+                </a>
+                <a
+                  href="/api/data/export/json"
+                  download
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-base">data_object</span>
+                  <span>Export JSON</span>
+                </a>
+              </div>
             </div>
+          )}
 
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="divide-y divide-slate-100">
-                {filteredStudents.map((learner) => (
-                  <div
-                    key={learner.id}
-                    className="p-4 sm:p-5 flex items-center justify-between hover:bg-slate-50 transition-colors"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`w-10 h-10 rounded-2xl font-black text-sm flex items-center justify-center border ${
-                          learner.subject === 'ENGLISH'
-                            ? 'bg-indigo-50 text-indigo-700 border-indigo-100'
-                            : 'bg-blue-50 text-blue-700 border-blue-100'
-                        }`}
+          {/* Collapsible Cloud Firestore Monitoring Drawer */}
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowFirestoreDrawer((prev) => !prev)}
+              className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-xl">cloud_sync</span>
+                </span>
+                <div>
+                  <p className="text-sm font-black text-slate-900">Cloud Firestore Monitoring</p>
+                  <p className="text-xs text-slate-500">
+                    Optional live view of student records synced to Firebase Firestore
+                  </p>
+                </div>
+              </div>
+              <span className="material-symbols-outlined text-slate-500">
+                {showFirestoreDrawer ? 'expand_less' : 'expand_more'}
+              </span>
+            </button>
+            {showFirestoreDrawer && (
+              <div className="p-5 pt-0 border-t border-slate-100">
+                <div className="pt-4">
+                  <TeacherFirestorePanel />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 2: STUDENT MANAGEMENT */}
+      {activeTab === 'STUDENTS' && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-black text-slate-900">
+                Registered Students ({filteredStudents.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Click any student to open their individual progress profile.
+              </p>
+            </div>
+            <div className="relative w-full sm:w-72">
+              <span className="material-symbols-outlined text-slate-400 text-lg absolute left-3 top-1/2 -translate-y-1/2">
+                search
+              </span>
+              <input
+                type="text"
+                value={studentSearch}
+                onChange={(e) => setStudentSearch(e.target.value)}
+                placeholder="Search by name, ID, or class"
+                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+            {isLoading ? (
+              <div className="p-10 text-center text-sm text-slate-500">Loading students...</div>
+            ) : filteredStudents.length === 0 ? (
+              <div className="p-10 text-center text-sm text-slate-500">
+                {students.length === 0
+                  ? 'No students are registered yet.'
+                  : 'No students matched your search.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
+                      <th className="py-3.5 px-5">Student</th>
+                      <th className="py-3.5 px-3">Class</th>
+                      <th className="py-3.5 px-3">Overall</th>
+                      <th className="py-3.5 px-3">Maths</th>
+                      <th className="py-3.5 px-3">English</th>
+                      <th className="py-3.5 px-3">Status</th>
+                      <th className="py-3.5 px-5 text-right">Profile</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredStudents.map((stu) => (
+                      <tr
+                        key={stu.id}
+                        onClick={() => {
+                          soundService.playTapSound();
+                          setSelectedStudent(stu);
+                        }}
+                        className="hover:bg-indigo-50/40 transition-colors cursor-pointer"
                       >
-                        {learner.name.charAt(0)}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-bold text-sm text-slate-900">{learner.name}</h4>
+                        <td className="py-3.5 px-5">
+                          <p className="font-bold text-slate-900">{stu.name}</p>
+                          <p className="text-[11px] font-mono text-slate-400">{stu.id}</p>
+                        </td>
+                        <td className="py-3.5 px-3 text-slate-700 font-medium whitespace-nowrap">
+                          {stu.grade}
+                        </td>
+                        <td className="py-3.5 px-3 font-bold text-indigo-700">
+                          {stu.overallProgress}%
+                        </td>
+                        <td className="py-3.5 px-3 text-slate-700 font-semibold">
+                          {stu.mathProgress}%
+                        </td>
+                        <td className="py-3.5 px-3 text-slate-700 font-semibold">
+                          {stu.englishProgress}%
+                        </td>
+                        <td className="py-3.5 px-3 whitespace-nowrap">
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
-                              learner.subject === 'ENGLISH'
-                                ? 'bg-indigo-100 text-indigo-800'
-                                : 'bg-blue-100 text-blue-800'
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                              stu.needsSupport
+                                ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                : stu.isActive
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {learner.subject}
+                            {stu.needsSupport
+                              ? 'Needs Support'
+                              : stu.isActive
+                              ? 'On Track'
+                              : 'Not Started'}
                           </span>
-                        </div>
-                        <p className="text-xs text-slate-500 font-medium">
-                          Current: {learner.currentSkill} ({learner.masteryPercent}% Mastery)
-                        </p>
-                      </div>
-                    </div>
+                        </td>
+                        <td className="py-3.5 px-5 text-right">
+                          <span className="text-xs font-bold text-indigo-600 hover:underline">
+                            View →
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-                    <span
-                      className={`px-3 py-1 rounded-full text-xs font-bold ${
-                        learner.status === 'Mastered'
-                          ? 'bg-green-50 text-green-700 border border-green-200'
-                          : learner.status === 'Learning'
-                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                          : 'bg-red-50 text-red-700 border border-red-200'
-                      }`}
-                    >
-                      {learner.status}
+      {/* SECTION 3: LEARNING GAP ANALYSIS */}
+      {activeTab === 'GAPS' && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-black text-slate-900">Learning Gap Analysis</h2>
+              <p className="text-xs text-slate-500">
+                Computed directly from student quiz attempts and skill checkpoints.
+              </p>
+            </div>
+            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto">
+              {(['ALL', 'MATH', 'ENGLISH'] as const).map((subj) => (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => setGapSubjectFilter(subj)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    gapSubjectFilter === subj
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {subj === 'ALL' ? 'All Subjects' : subj === 'MATH' ? 'Maths' : 'English'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Identified Gaps */}
+          {isLoading ? (
+            <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center text-sm text-slate-500">
+              Analyzing learning gaps...
+            </div>
+          ) : filteredGaps.length === 0 ? (
+            <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-8 text-center space-y-2">
+              <span className="material-symbols-outlined text-4xl text-emerald-500">task_alt</span>
+              <h3 className="text-base font-black text-slate-900">No learning gaps flagged</h3>
+              <p className="text-sm text-slate-500 max-w-md mx-auto">
+                {summary.totalAttempts === 0
+                  ? 'No student quiz attempts have been recorded yet. Gaps will appear automatically once students answer questions.'
+                  : 'All recorded attempts in this subject are currently on track.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredGaps.map((gap) => (
+                <div
+                  key={gap.skillId}
+                  className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 mb-1">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                            gap.subject === 'ENGLISH'
+                              ? 'bg-indigo-100 text-indigo-800'
+                              : 'bg-blue-100 text-blue-800'
+                          }`}
+                        >
+                          {gap.subject === 'ENGLISH' ? 'English' : 'Maths'}
+                        </span>
+                        <h3 className="text-lg font-black text-slate-900">
+                          {getSkillName(gap.skillId)}
+                        </h3>
+                      </div>
+                      <p className="text-xs text-slate-600 font-medium">
+                        {gap.totalAttempts} recorded attempt{gap.totalAttempts === 1 ? '' : 's'} •{' '}
+                        <span className="font-bold text-amber-700">{gap.accuracyPercent}% accuracy</span>
+                      </p>
+                    </div>
+                    <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold self-start">
+                      {gap.affectedStudents.length} student{gap.affectedStudents.length === 1 ? '' : 's'} need support
                     </span>
                   </div>
+
+                  {gap.affectedStudents.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {gap.affectedStudents.map((stu) => (
+                        <button
+                          key={stu.id}
+                          type="button"
+                          onClick={() => {
+                            const full = students.find((s) => s.id === stu.id);
+                            if (full) setSelectedStudent(full);
+                          }}
+                          className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-800 text-xs font-semibold cursor-pointer"
+                        >
+                          {stu.name} ({stu.grade})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="p-3.5 rounded-2xl bg-indigo-50/60 border border-indigo-100 text-xs text-indigo-950 flex items-start gap-2">
+                    <span className="material-symbols-outlined text-indigo-600 text-base shrink-0">
+                      tips_and_updates
+                    </span>
+                    <span>
+                      <strong>Recommended action:</strong>{' '}
+                      {TEACHING_TIPS[gap.skillId] ||
+                        'Run a short guided small-group review before moving to the next prerequisite skill.'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Mastered Skills Summary */}
+          {filteredMastered.length > 0 && (
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
+              <h3 className="text-base font-black text-slate-900">Class Strengths (Mastered Skills)</h3>
+              <div className="flex flex-wrap gap-2">
+                {filteredMastered.map((item) => (
+                  <span
+                    key={item.skillId}
+                    className="px-3.5 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <span className="material-symbols-outlined text-sm text-emerald-600">check_circle</span>
+                    <span>{getSkillName(item.skillId)}</span>
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-200/70 text-[10px] font-black">
+                      {item.count}
+                    </span>
+                  </span>
                 ))}
               </div>
             </div>
-          </section>
-        </>
-      ) : activeTab === 'LOGIN_ACTIVITY' ? (
-        <TeacherLoginActivityPanel />
-      ) : activeTab === 'APPROVALS' ? (
-        <TeacherAccountApprovalsPanel />
-      ) : (
-        /* BACKEND DATA COLLECTION & TELEMETRY INSPECTOR */
-        <div className="space-y-6 animate-in fade-in duration-300">
-          {/* Cloud Firestore Live Student Monitoring */}
-          <TeacherFirestorePanel />
+          )}
+        </div>
+      )}
 
-          {/* Header & Export Controls */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
-            <div>
-              <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
-                <span className="material-symbols-outlined text-blue-600 text-2xl">storage</span>
-                <span>Backend Telemetry & Data Collector</span>
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 mt-1 font-medium">
-                Live REST API engine logging every learning attempt, question response, credit transaction, and gap diagnostic across Mathematics and English.
-              </p>
-            </div>
+      {/* SECTION 4: STUDENT LOGIN ACTIVITY */}
+      {activeTab === 'LOGIN_ACTIVITY' && <TeacherLoginActivityPanel />}
 
-            <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
-              <a
-                href="/api/data/export/csv"
-                download
-                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-base">download</span>
-                <span>Export CSV</span>
-              </a>
+      {/* SECTION 5: ACCOUNT MANAGEMENT */}
+      {activeTab === 'ACCOUNTS' && <TeacherAccountApprovalsPanel />}
 
-              <a
-                href="/api/data/export/json"
-                download
-                className="px-4 py-2.5 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-base">data_object</span>
-                <span>Export JSON</span>
-              </a>
-
-              <button
-                onClick={fetchBackendData}
-                disabled={isLoadingData}
-                className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
-                title="Refresh Live Data"
-              >
-                <span className={`material-symbols-outlined text-base ${isLoadingData ? 'animate-spin' : ''}`}>
-                  refresh
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Backend Health & Endpoints Status */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="bg-slate-900 text-white p-5 rounded-3xl shadow-sm space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-400 font-bold uppercase tracking-wider">
-                <span>Backend Status</span>
-                <span className="flex items-center gap-1 text-emerald-400">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                  REST API OK
-                </span>
-              </div>
-              <p className="text-2xl font-black text-white">
-                {backendOverview?.summary?.totalEvents ?? 0} Events
-              </p>
-              <p className="text-xs text-slate-300">
-                Listening on <code className="bg-slate-800 px-1.5 py-0.5 rounded text-amber-300">/api/telemetry/*</code>
-              </p>
-            </div>
-
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-2">
-              <div className="text-xs text-slate-500 font-bold uppercase tracking-wider">
-                Collected Question Attempts
-              </div>
-              <p className="text-2xl font-black text-slate-900">
-                {backendOverview?.summary?.totalAttempts ?? 0} Attempts
-              </p>
-              <div className="flex items-center gap-2 text-xs font-bold">
-                <span className="text-emerald-600">
-                  ✓ {backendOverview?.summary?.correctAttempts ?? 0} Correct
-                </span>
-                <span className="text-slate-300">•</span>
-                <span className="text-blue-600">
-                  🪙 {backendOverview?.summary?.totalCreditsDistributed ?? 0} Credits Awarded
-                </span>
-              </div>
-            </div>
-
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-2">
-              <div className="text-xs text-slate-500 font-bold uppercase tracking-wider">
-                Active Endpoints
-              </div>
-              <div className="space-y-1 text-xs font-mono text-slate-600">
-                <div className="flex justify-between">
-                  <span>POST /api/telemetry/attempt</span>
-                  <span className="text-emerald-600 font-bold">200 OK</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>POST /api/telemetry/event</span>
-                  <span className="text-emerald-600 font-bold">200 OK</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>POST /api/students/sync</span>
-                  <span className="text-emerald-600 font-bold">200 OK</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Live Attempts Stream */}
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                <span className="material-symbols-outlined text-blue-600">history</span>
-                <span>Live Collected Question Attempts Feed</span>
-              </h3>
-              <span className="text-xs font-bold text-slate-500">Auto-updating every 8s</span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider">
-                    <th className="pb-3">Timestamp</th>
-                    <th className="pb-3">Learner</th>
-                    <th className="pb-3">Skill ID</th>
-                    <th className="pb-3">Type</th>
-                    <th className="pb-3">Question</th>
-                    <th className="pb-3">Answer</th>
-                    <th className="pb-3">Result</th>
-                    <th className="pb-3">Credits</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                  {backendAttempts.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-8 text-center text-slate-400 font-medium">
-                        No live attempts recorded yet. Answer a practice or reassessment question to log your first real row.
-                      </td>
-                    </tr>
-                  ) : backendAttempts.map((att: any) => (
-                    <tr key={att.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3 text-slate-400 whitespace-nowrap">
-                        {new Date(att.timestamp).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit',
-                        })}
-                      </td>
-                      <td className="py-3 font-bold text-slate-900 whitespace-nowrap">
-                        {att.studentName || 'Learner'}
-                      </td>
-                      <td className="py-3 font-mono text-slate-600">{att.skillId}</td>
-                      <td className="py-3">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
-                          {att.attemptType}
-                        </span>
-                      </td>
-                      <td className="py-3 max-w-[200px] truncate text-slate-800" title={att.questionPrompt}>
-                        {att.questionPrompt || 'Practice Problem'}
-                      </td>
-                      <td className="py-3 font-mono">{String(att.selectedAnswer)}</td>
-                      <td className="py-3">
-                        {att.isCorrect ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                            Correct
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-red-600 font-bold">
-                            <span className="w-2 h-2 rounded-full bg-red-500" />
-                            Incorrect
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 font-bold text-amber-600 whitespace-nowrap">
-                        +{att.creditsAwarded || 0} 🪙
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Telemetry Events Stream */}
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
-            <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-              <span className="material-symbols-outlined text-purple-600">sensors</span>
-              <span>Telemetry Interaction Stream</span>
-            </h3>
-
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-2">
-              {backendEvents.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-400 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
-                  No live interaction events recorded yet. Events appear automatically as learners interact with the app.
-                </div>
-              ) : backendEvents.map((evt: any) => (
-                <div
-                  key={evt.id}
-                  className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-2xl border border-slate-100 flex items-center justify-between text-xs transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-[11px] font-bold bg-slate-200 text-slate-800 px-2 py-0.5 rounded-md">
-                      {evt.eventType}
-                    </span>
-                    <span className="font-bold text-slate-800">{evt.studentName || 'Learner'}</span>
-                    {evt.skillId && (
-                      <span className="text-slate-500">
-                        Skill: <code className="text-blue-600 font-bold">{evt.skillId}</code>
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-slate-400 font-mono text-[11px]">
-                    {new Date(evt.timestamp).toLocaleTimeString()}
+      {/* Individual Student Profile Modal */}
+      {selectedStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-6 sm:p-7 border border-slate-200 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-2xl font-black text-slate-900">{selectedStudent.name}</h3>
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-xs font-bold">
+                    {selectedStudent.grade}
                   </span>
                 </div>
-              ))}
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ID: <span className="font-mono">{selectedStudent.id}</span> • {selectedStudent.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedStudent(null)}
+                className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Overall</p>
+                <p className="text-xl font-black text-indigo-700">{selectedStudent.overallProgress}%</p>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Maths</p>
+                <p className="text-xl font-black text-slate-900">{selectedStudent.mathProgress}%</p>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] font-bold uppercase text-slate-500">English</p>
+                <p className="text-xl font-black text-slate-900">{selectedStudent.englishProgress}%</p>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Logins</p>
+                <p className="text-xl font-black text-emerald-700">{selectedStudent.sessionCount}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Mastered Skills ({selectedStudent.masteredSkillIds.length})
+                </h4>
+                {selectedStudent.masteredSkillIds.length === 0 ? (
+                  <p className="text-xs text-slate-400">None yet.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedStudent.masteredSkillIds.map((id) => (
+                      <span
+                        key={id}
+                        className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
+                      >
+                        {getSkillName(id)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Needs Support ({selectedStudent.needsSupportSkillIds.length})
+                </h4>
+                {selectedStudent.needsSupportSkillIds.length === 0 ? (
+                  <p className="text-xs text-slate-400">No flagged areas.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedStudent.needsSupportSkillIds.map((id) => (
+                      <span
+                        key={id}
+                        className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold"
+                      >
+                        {getSkillName(id)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Recent Attempts ({selectedStudent.recentAttempts.length})
+              </h4>
+              {selectedStudent.recentAttempts.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border border-dashed border-slate-200">
+                  No quiz attempts recorded yet for this student.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                  {selectedStudent.recentAttempts.slice(0, 6).map((att) => (
+                    <div key={att.id} className="px-4 py-2.5 flex items-center justify-between text-xs gap-3">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-800 truncate">{getSkillName(att.skillId)}</p>
+                        <p className="text-slate-400">{formatDate(att.timestamp)}</p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-bold shrink-0 ${
+                          att.isCorrect ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {att.isCorrect ? 'Correct' : 'Incorrect'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedStudent(null)}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold cursor-pointer"
+              >
+                Close Profile
+              </button>
             </div>
           </div>
         </div>
