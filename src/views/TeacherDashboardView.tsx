@@ -5,7 +5,7 @@ import { soundService } from '../services/soundService';
 import { authService, AuthUser } from '../services/authService';
 import { TeacherFirestorePanel } from '../components/TeacherFirestorePanel';
 import { TeacherAccountApprovalsPanel } from '../components/TeacherAccountApprovalsPanel';
-import { TeacherLoginActivityPanel } from '../components/TeacherLoginActivityPanel';
+import { TeacherActivityMonitoringPanel } from '../components/TeacherActivityMonitoringPanel';
 import { TeacherSendCheersPanel } from '../components/TeacherSendCheersPanel';
 
 interface TeacherDashboardViewProps {
@@ -191,7 +191,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     { id: 'STUDENTS', label: 'Student Management', icon: 'groups' },
     { id: 'GAPS', label: 'Learning Gap Analysis', icon: 'analytics' },
     { id: 'CHEERS', label: 'Send Cheers', icon: 'celebration' },
-    { id: 'LOGIN_ACTIVITY', label: 'Student Login Activity', icon: 'fact_check' },
+    { id: 'LOGIN_ACTIVITY', label: 'Student Activity Monitoring', icon: 'monitoring' },
     { id: 'ACCOUNTS', label: 'Account Management', icon: 'admin_panel_settings' },
   ];
 
@@ -683,7 +683,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
       {activeTab === 'CHEERS' && <TeacherSendCheersPanel />}
 
       {/* SECTION 5: STUDENT LOGIN ACTIVITY */}
-      {activeTab === 'LOGIN_ACTIVITY' && <TeacherLoginActivityPanel />}
+      {activeTab === 'LOGIN_ACTIVITY' && <TeacherActivityMonitoringPanel />}
 
       {/* SECTION 5: ACCOUNT MANAGEMENT */}
       {activeTab === 'ACCOUNTS' && <TeacherAccountApprovalsPanel />}

@@ -258,32 +258,51 @@ class FirestoreService {
       updatedAt: serverTimestamp(),
     });
 
-    let op: OperationType = OperationType.GET;
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
-        op = OperationType.CREATE;
         try {
           await setDoc(ref, buildCreatePayload());
         } catch (createErr: any) {
           // If the document was just created by another tab/session (stale cache),
           // retry cleanly as an update without modifying immutable createdAt/ownerId.
           if (createErr?.code === 'permission-denied') {
-            const freshSnap = await getDocFromServer(ref);
-            if (freshSnap.exists()) {
-              op = OperationType.UPDATE;
-              await updateDoc(ref, buildUpdatePayload());
+            const freshSnap = await getDocFromServer(ref).catch(() => null);
+            if (freshSnap?.exists()) {
+              const existingData = freshSnap.data();
+              if (!existingData?.ownerId || existingData.ownerId === uid) {
+                await updateDoc(ref, buildUpdatePayload());
+              }
               return;
             }
           }
-          throw createErr;
+          // Silently skip background sync if Firestore rules reject (primary persistence is server API)
+          return;
         }
       } else {
-        op = OperationType.UPDATE;
-        await updateDoc(ref, buildUpdatePayload());
+        const existingData = snap.data() || {};
+        if (existingData.ownerId && existingData.ownerId !== uid) {
+          return;
+        }
+        const updatePayload = buildUpdatePayload();
+        // Ensure legacy documents missing required numeric fields still satisfy strict rules
+        if (typeof existingData.completedLessonsCount !== 'number' && !('completedLessonsCount' in updatePayload)) {
+          updatePayload.completedLessonsCount = 0;
+        }
+        if (typeof existingData.studyTimeSeconds !== 'number' && !('studyTimeSeconds' in updatePayload)) {
+          updatePayload.studyTimeSeconds = 0;
+        }
+        if (typeof existingData.quizAttemptsCount !== 'number' && !('quizAttemptsCount' in updatePayload)) {
+          updatePayload.quizAttemptsCount = 0;
+        }
+        if (typeof existingData.quizCorrectCount !== 'number' && !('quizCorrectCount' in updatePayload)) {
+          updatePayload.quizCorrectCount = 0;
+        }
+        await updateDoc(ref, updatePayload);
       }
-    } catch (error) {
-      handleFirestoreError(error, op, path);
+    } catch {
+      // Background Cloud Firestore sync is best-effort; avoid crashing student flows with unhandled rejections
+      return;
     }
   }
 
@@ -346,8 +365,9 @@ class FirestoreService {
 
     try {
       await addDoc(collection(db, path), payload);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+    } catch {
+      // Background activity logging is best-effort; server API remains authoritative
+      return;
     }
   }
 
@@ -389,8 +409,9 @@ class FirestoreService {
         quizAttemptsDelta: 1,
         quizCorrectDelta: params.isCorrect ? 1 : 0,
       });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+    } catch {
+      // Background quiz logging is best-effort; server API remains authoritative
+      return;
     }
   }
 

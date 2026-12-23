@@ -3,16 +3,26 @@ import fs from 'fs';
 import path from 'path';
 
 export type SheetSyncStatus = 'PENDING' | 'SYNCED' | 'FAILED';
+export type SessionStatus = 'ACTIVE' | 'OFFLINE' | 'INTERRUPTED' | 'ENDED';
+export type SessionEndReason = 'LOGOUT' | 'DISCONNECTED' | 'REPLACED';
 
 export interface StudentLoginRecord {
   id: string;
+  sessionId?: string;
   studentId: string;
   studentName: string;
   grade: string;
   email: string;
   loginDate: string; // YYYY-MM-DD
   loginTime: string; // HH:MM:SS
-  timestamp: string; // Full ISO timestamp
+  timestamp: string; // Full ISO timestamp (login time)
+  lastActiveAt?: string; // Last heartbeat or confirmed activity
+  lastConfirmedActivityAt?: string; // Last persisted learning activity
+  disconnectedAt?: string; // Unexpected disconnect signal time (never sets logoutAt!)
+  logoutAt?: string; // Explicit logout time ONLY
+  endReason?: SessionEndReason;
+  sessionStatus?: SessionStatus;
+  durationSeconds?: number; // Reliably measured duration between login and logout/lastActive
   status: 'Successful';
   sheetSyncStatus: SheetSyncStatus;
   sheetSyncError?: string;
@@ -56,7 +66,51 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const ACTIVITY_FILE = path.join(DATA_DIR, 'login_activity.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'login_sheets_config.json');
 const DEDUP_WINDOW_MS = 15_000; // Prevent duplicate rows on rapid repeat logins/retries
+const ACTIVE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes since last heartbeat/activity -> ACTIVE
+const INTERRUPTED_TIMEOUT_MS = 15 * 60 * 1000; // 2-15 minutes without heartbeat -> INTERRUPTED
 const SPREADSHEET_ID_REGEX = /^[a-zA-Z0-9_-]{10,120}$/;
+
+export function computeSessionDurationSeconds(rec: StudentLoginRecord): number | null {
+  const startMs = new Date(rec.timestamp).getTime();
+  if (Number.isNaN(startMs)) return null;
+  const endRef = rec.logoutAt || rec.disconnectedAt || rec.lastActiveAt || rec.lastConfirmedActivityAt;
+  if (!endRef) return 0;
+  const endMs = new Date(endRef).getTime();
+  if (Number.isNaN(endMs) || endMs < startMs) return 0;
+  return Math.round((endMs - startMs) / 1000);
+}
+
+/**
+ * Derive honest session status without falsely claiming logout on disconnects.
+ */
+export function deriveSessionStatus(rec: StudentLoginRecord, nowMs = Date.now()): SessionStatus {
+  if (rec.logoutAt || rec.endReason === 'LOGOUT') return 'ENDED';
+  if (rec.endReason === 'DISCONNECTED') {
+    const lastSignalMs = new Date(rec.disconnectedAt || rec.lastActiveAt || rec.timestamp).getTime();
+    if (!Number.isNaN(lastSignalMs) && nowMs - lastSignalMs > INTERRUPTED_TIMEOUT_MS) {
+      return 'OFFLINE';
+    }
+    return 'INTERRUPTED';
+  }
+  const lastMs = new Date(rec.lastActiveAt || rec.lastConfirmedActivityAt || rec.timestamp).getTime();
+  if (Number.isNaN(lastMs)) return 'OFFLINE';
+  const elapsed = nowMs - lastMs;
+  if (elapsed <= ACTIVE_TIMEOUT_MS) return 'ACTIVE';
+  if (elapsed <= INTERRUPTED_TIMEOUT_MS) return 'INTERRUPTED';
+  return 'OFFLINE';
+}
+
+function hydrateRecord(rec: StudentLoginRecord): StudentLoginRecord {
+  const computedStatus = deriveSessionStatus(rec);
+  const durationSeconds = computeSessionDurationSeconds(rec);
+  return {
+    ...rec,
+    sessionId: rec.sessionId || rec.id,
+    lastActiveAt: rec.lastActiveAt || rec.timestamp,
+    sessionStatus: computedStatus,
+    durationSeconds: durationSeconds ?? undefined,
+  };
+}
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -307,6 +361,7 @@ class LoginActivityStore {
    * Deduplicates rapid repeated requests from the same student within 15 seconds.
    */
   public recordSuccessfulStudentLogin(params: {
+    sessionId?: string;
     studentId: string;
     studentName: string;
     grade?: string;
@@ -322,19 +377,30 @@ class LoginActivityStore {
     );
 
     if (recentMatch) {
-      return { record: recentMatch, isDuplicate: true };
+      if (params.sessionId && !recentMatch.sessionId) {
+        recentMatch.sessionId = params.sessionId;
+      }
+      recentMatch.lastActiveAt = now.toISOString();
+      recentMatch.sessionStatus = 'ACTIVE';
+      this.persistRecords();
+      return { record: hydrateRecord(recentMatch), isDuplicate: true };
     }
 
     const { loginDate, loginTime } = formatDateAndTime(now);
+    const iso = now.toISOString();
     const record: StudentLoginRecord = {
       id: `login-${nowMs}-${crypto.randomBytes(4).toString('hex')}`,
+      sessionId: params.sessionId || `sess-${nowMs}-${crypto.randomBytes(4).toString('hex')}`,
       studentId: String(params.studentId).slice(0, 120),
       studentName: String(params.studentName || 'Student').trim().slice(0, 100),
       grade: String(params.grade || 'Class 5').trim().slice(0, 32),
       email: String(params.email || '').trim().toLowerCase().slice(0, 160),
       loginDate,
       loginTime,
-      timestamp: now.toISOString(),
+      timestamp: iso,
+      lastActiveAt: iso,
+      sessionStatus: 'ACTIVE',
+      durationSeconds: 0,
       status: 'Successful',
       sheetSyncStatus: 'PENDING',
     };
@@ -346,7 +412,126 @@ class LoginActivityStore {
       this.records.pop();
     }
     this.persistRecords();
-    return { record, isDuplicate: false };
+    return { record: hydrateRecord(record), isDuplicate: false };
+  }
+
+  private findLatestSessionRecord(studentId: string, sessionId?: string): StudentLoginRecord | undefined {
+    if (sessionId) {
+      const bySid = this.records.find((r) => r.studentId === studentId && r.sessionId === sessionId);
+      if (bySid) return bySid;
+    }
+    return this.records.find((r) => r.studentId === studentId && !r.logoutAt);
+  }
+
+  public touchSessionHeartbeat(params: {
+    studentId: string;
+    sessionId?: string;
+    at?: string;
+  }): StudentLoginRecord | null {
+    const rec = this.findLatestSessionRecord(params.studentId, params.sessionId);
+    if (!rec || rec.logoutAt) return null;
+    const ts = params.at && !Number.isNaN(new Date(params.at).getTime())
+      ? new Date(params.at).toISOString()
+      : new Date().toISOString();
+    rec.lastActiveAt = ts;
+    rec.disconnectedAt = undefined;
+    if (rec.endReason === 'DISCONNECTED') {
+      rec.endReason = undefined;
+    }
+    rec.sessionStatus = 'ACTIVE';
+    rec.durationSeconds = computeSessionDurationSeconds(rec) ?? 0;
+    this.persistRecords();
+    return hydrateRecord(rec);
+  }
+
+  public recordSessionActivity(params: {
+    studentId: string;
+    sessionId?: string;
+    at?: string;
+  }): StudentLoginRecord | null {
+    const rec = this.findLatestSessionRecord(params.studentId, params.sessionId);
+    if (!rec) return null;
+    const ts = params.at && !Number.isNaN(new Date(params.at).getTime())
+      ? new Date(params.at).toISOString()
+      : new Date().toISOString();
+    const tsMs = new Date(ts).getTime();
+    const prevConfirmedMs = rec.lastConfirmedActivityAt ? new Date(rec.lastConfirmedActivityAt).getTime() : 0;
+    if (tsMs >= prevConfirmedMs) {
+      rec.lastConfirmedActivityAt = ts;
+    }
+    const prevActiveMs = rec.lastActiveAt ? new Date(rec.lastActiveAt).getTime() : 0;
+    if (tsMs >= prevActiveMs) {
+      rec.lastActiveAt = ts;
+    }
+    if (!rec.logoutAt) {
+      rec.disconnectedAt = undefined;
+      if (rec.endReason === 'DISCONNECTED') {
+        rec.endReason = undefined;
+      }
+      rec.sessionStatus = deriveSessionStatus(rec);
+    }
+    rec.durationSeconds = computeSessionDurationSeconds(rec) ?? 0;
+    this.persistRecords();
+    return hydrateRecord(rec);
+  }
+
+  /**
+   * Mark a session as unexpectedly disconnected/interrupted.
+   * NEVER sets logoutAt so teachers never see a false "Logged out" record.
+   */
+  public markSessionDisconnected(params: {
+    studentId: string;
+    sessionId?: string;
+    at?: string;
+  }): StudentLoginRecord | null {
+    const rec = this.findLatestSessionRecord(params.studentId, params.sessionId);
+    if (!rec || rec.logoutAt) return null;
+    const ts = params.at && !Number.isNaN(new Date(params.at).getTime())
+      ? new Date(params.at).toISOString()
+      : new Date().toISOString();
+    rec.disconnectedAt = ts;
+    if (!rec.lastActiveAt || new Date(ts).getTime() > new Date(rec.lastActiveAt).getTime()) {
+      rec.lastActiveAt = ts;
+    }
+    rec.endReason = 'DISCONNECTED';
+    rec.sessionStatus = 'INTERRUPTED';
+    rec.durationSeconds = computeSessionDurationSeconds(rec) ?? 0;
+    this.persistRecords();
+    return hydrateRecord(rec);
+  }
+
+  /**
+   * Mark a session cleanly ended ONLY on explicit user logout.
+   */
+  public markSessionEnded(params: {
+    studentId: string;
+    sessionId?: string;
+    at?: string;
+  }): StudentLoginRecord | null {
+    const rec = this.findLatestSessionRecord(params.studentId, params.sessionId);
+    if (!rec) return null;
+    const ts = params.at && !Number.isNaN(new Date(params.at).getTime())
+      ? new Date(params.at).toISOString()
+      : new Date().toISOString();
+    rec.logoutAt = ts;
+    rec.lastActiveAt = ts;
+    rec.endReason = 'LOGOUT';
+    rec.sessionStatus = 'ENDED';
+    rec.durationSeconds = computeSessionDurationSeconds(rec) ?? 0;
+    this.persistRecords();
+    return hydrateRecord(rec);
+  }
+
+  public getRecordsForStudent(studentId: string, limit = 50): StudentLoginRecord[] {
+    return this.records
+      .filter((r) => r.studentId === studentId)
+      .slice(0, Math.min(Math.max(limit, 1), 500))
+      .map(hydrateRecord);
+  }
+
+  public getLatestRecordForStudent(studentId: string): StudentLoginRecord | null {
+    const found = this.records.find((r) => r.studentId === studentId);
+    return found ? hydrateRecord(found) : null;
   }
 
   public listRecords(filters?: {
@@ -383,7 +568,7 @@ class LoginActivityStore {
 
     const max = Math.min(Math.max(Number(filters?.limit) || 200, 1), 1000);
     return {
-      records: filtered.slice(0, max),
+      records: filtered.slice(0, max).map(hydrateRecord),
       stats,
     };
   }

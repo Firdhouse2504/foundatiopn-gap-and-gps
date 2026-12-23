@@ -24,16 +24,26 @@ import { cheersStore, PREDEFINED_CHEERS } from './server/cheersStore';
 
 interface TelemetryEvent {
   id: string;
+  clientEventId?: string;
+  sessionId?: string;
   studentId: string;
   studentName?: string;
+  grade?: string;
   eventType: string;
+  activityName?: string;
   skillId?: string;
+  result?: string;
+  completionStatus?: 'STARTED' | 'COMPLETED' | 'ATTEMPTED' | 'IN_PROGRESS' | 'EARNED' | 'UPDATED';
+  syncedFromOffline?: boolean;
   details?: Record<string, any>;
+  occurredAt?: string;
   timestamp: string;
 }
 
 interface QuestionAttemptRecord {
   id: string;
+  clientAttemptId?: string;
+  sessionId?: string;
   studentId: string;
   studentName?: string;
   skillId: string;
@@ -46,6 +56,8 @@ interface QuestionAttemptRecord {
   scoreChange: number;
   creditsAwarded: number;
   timeSpentMs?: number;
+  syncedFromOffline?: boolean;
+  occurredAt?: string;
   timestamp: string;
 }
 
@@ -194,6 +206,7 @@ function verifyCsrf(req: Request): boolean {
 
 interface AuthedRequest extends Request {
   authUser?: SafeUser;
+  authSessionId?: string;
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -206,6 +219,7 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     return res.status(401).json({ error: 'Authentication required. Please sign in.' });
   }
   req.authUser = verified.user;
+  req.authSessionId = verified.session.sessionId;
   next();
 }
 
@@ -476,6 +490,7 @@ async function startServer() {
     if (user.role === 'STUDENT') {
       try {
         const { record, isDuplicate } = loginActivityStore.recordSuccessfulStudentLogin({
+          sessionId: session.sessionId,
           studentId: user.id,
           studentName: user.name,
           grade: user.grade || 'Class 5',
@@ -493,14 +508,26 @@ async function startServer() {
     return res.json({
       success: true,
       user: safeUser,
+      sessionId: session.sessionId,
       redirectTo: getDashboardRouteForRole(user.role),
     });
   });
 
-  // Logout: revokes session in server DB so old session cookies can never be reused
+  // Logout: revokes session in server DB and marks student session cleanly ENDED
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     const token = getSessionTokenFromReq(req);
     if (token) {
+      const verified = authStore.verifySessionToken(token);
+      if (verified && verified.user.role === 'STUDENT') {
+        try {
+          loginActivityStore.markSessionEnded({
+            studentId: verified.user.id,
+            sessionId: verified.session.sessionId,
+          });
+        } catch {
+          // Never block logout
+        }
+      }
       authStore.revokeSessionToken(token);
     }
     clearSessionCookie(req, res);
@@ -518,6 +545,7 @@ async function startServer() {
     return res.json({
       authenticated: true,
       user: verified.user,
+      sessionId: verified.session.sessionId,
       redirectTo: getDashboardRouteForRole(verified.user.role),
     });
   });
@@ -1465,117 +1493,334 @@ async function startServer() {
     });
   });
 
-  // 2. Telemetry Event Collection Endpoint (Authenticated)
+  const SENSITIVE_DETAIL_KEY_RE = /pass|token|secret|cookie|auth|credential|sessionkey/i;
+
+  const sanitizeActivityDetails = (raw: unknown): Record<string, any> => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (SENSITIVE_DETAIL_KEY_RE.test(k)) continue;
+      if (typeof v === 'string') out[k] = v.slice(0, 300);
+      else if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[k] = v;
+      else if (typeof v === 'object' && v !== null) {
+        try {
+          const serialized = JSON.stringify(v);
+          if (serialized.length <= 600) out[k] = JSON.parse(serialized);
+        } catch {
+          // Skip unserializable fields
+        }
+      }
+    }
+    return out;
+  };
+
+  const validOccurredIso = (raw: unknown): string => {
+    if (typeof raw === 'string' && raw.trim()) {
+      const parsed = new Date(raw);
+      if (!Number.isNaN(parsed.getTime())) {
+        // Reject timestamps > 10 minutes in the future or > 90 days old
+        const delta = Date.now() - parsed.getTime();
+        if (delta >= -10 * 60 * 1000 && delta <= 90 * 24 * 60 * 60 * 1000) {
+          return parsed.toISOString();
+        }
+      }
+    }
+    return new Date().toISOString();
+  };
+
+  const upsertTelemetryEvent = (
+    user: SafeUser,
+    sessionId: string | undefined,
+    payload: any
+  ): { event: TelemetryEvent; isDuplicate: boolean } => {
+    const clientEventId =
+      typeof payload?.clientEventId === 'string' && payload.clientEventId.trim()
+        ? payload.clientEventId.trim().slice(0, 120)
+        : undefined;
+
+    if (clientEventId) {
+      const existing = collectedEvents.find(
+        (e) => e.studentId === user.id && e.clientEventId === clientEventId
+      );
+      if (existing) {
+        return { event: existing, isDuplicate: true };
+      }
+    }
+
+    const eventType = String(payload?.eventType || '').trim().slice(0, 80);
+    const occurredAt = validOccurredIso(payload?.occurredAt);
+    const allowedStatuses = new Set([
+      'STARTED',
+      'COMPLETED',
+      'ATTEMPTED',
+      'IN_PROGRESS',
+      'EARNED',
+      'UPDATED',
+    ]);
+    const rawStatus = typeof payload?.completionStatus === 'string'
+      ? payload.completionStatus.toUpperCase()
+      : '';
+    const completionStatus = allowedStatuses.has(rawStatus)
+      ? (rawStatus as TelemetryEvent['completionStatus'])
+      : undefined;
+
+    const eventRecord: TelemetryEvent = {
+      id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      clientEventId,
+      sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+      studentId: user.id,
+      studentName: user.name,
+      grade: user.grade || 'Class 5',
+      eventType,
+      activityName:
+        typeof payload?.activityName === 'string' && payload.activityName.trim()
+          ? payload.activityName.trim().slice(0, 160)
+          : undefined,
+      skillId:
+        typeof payload?.skillId === 'string' && payload.skillId.trim()
+          ? payload.skillId.trim().slice(0, 80)
+          : undefined,
+      result:
+        typeof payload?.result === 'string' && payload.result.trim()
+          ? payload.result.trim().slice(0, 120)
+          : undefined,
+      completionStatus,
+      syncedFromOffline: Boolean(payload?.syncedFromOffline),
+      details: sanitizeActivityDetails(payload?.details),
+      occurredAt,
+      timestamp: occurredAt,
+    };
+
+    collectedEvents.unshift(eventRecord);
+    if (collectedEvents.length > 5000) {
+      collectedEvents.pop();
+    }
+    if (user.role === 'STUDENT') {
+      loginActivityStore.recordSessionActivity({
+        studentId: user.id,
+        sessionId,
+        at: new Date().toISOString(),
+      });
+    }
+    return { event: eventRecord, isDuplicate: false };
+  };
+
+  const upsertQuestionAttempt = (
+    user: SafeUser,
+    sessionId: string | undefined,
+    payload: any
+  ): { attempt: QuestionAttemptRecord; isDuplicate: boolean } => {
+    const clientAttemptId =
+      typeof payload?.clientAttemptId === 'string' && payload.clientAttemptId.trim()
+        ? payload.clientAttemptId.trim().slice(0, 120)
+        : undefined;
+
+    if (clientAttemptId) {
+      const existing = collectedAttempts.find(
+        (a) => a.studentId === user.id && a.clientAttemptId === clientAttemptId
+      );
+      if (existing) {
+        return { attempt: existing, isDuplicate: true };
+      }
+    }
+
+    const isCorrect = Boolean(payload?.isCorrect);
+    const safeCredits = isCorrect
+      ? Math.min(100, Math.max(0, Math.round(Number(payload?.creditsAwarded) || 0)))
+      : 0;
+    const occurredAt = validOccurredIso(payload?.occurredAt);
+    const skillId = String(payload?.skillId || '').trim().slice(0, 80);
+
+    const attemptRecord: QuestionAttemptRecord = {
+      id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      clientAttemptId,
+      sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+      studentId: user.id,
+      studentName: user.name,
+      skillId,
+      attemptType: payload?.attemptType || 'PRACTICE',
+      questionId:
+        typeof payload?.questionId === 'string' ? payload.questionId.slice(0, 100) : undefined,
+      questionPrompt:
+        typeof payload?.questionPrompt === 'string'
+          ? payload.questionPrompt.slice(0, 240)
+          : 'Math Problem',
+      selectedAnswer: payload?.selectedAnswer,
+      correctAnswer: payload?.correctAnswer,
+      isCorrect,
+      scoreChange: Number(payload?.scoreChange) || 0,
+      creditsAwarded: safeCredits,
+      timeSpentMs: Math.max(0, Number(payload?.timeSpentMs) || 0),
+      syncedFromOffline: Boolean(payload?.syncedFromOffline),
+      occurredAt,
+      timestamp: occurredAt,
+    };
+
+    collectedAttempts.unshift(attemptRecord);
+    if (collectedAttempts.length > 5000) {
+      collectedAttempts.pop();
+    }
+
+    if (safeCredits > 0 && studentRecords[attemptRecord.studentId]) {
+      const currentCredits = Math.max(
+        0,
+        Math.round(Number(studentRecords[attemptRecord.studentId].creditPoints) || 0)
+      );
+      studentRecords[attemptRecord.studentId].creditPoints = currentCredits + safeCredits;
+      studentRecords[attemptRecord.studentId].updatedAt = attemptRecord.timestamp;
+    }
+
+    collectedEvents.unshift({
+      id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 6)}-att`,
+      clientEventId: clientAttemptId ? `evt-for-${clientAttemptId}` : undefined,
+      sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+      studentId: attemptRecord.studentId,
+      studentName: attemptRecord.studentName,
+      grade: user.grade || 'Class 5',
+      eventType: isCorrect ? 'QUESTION_CORRECT' : 'QUESTION_INCORRECT',
+      activityName: attemptRecord.questionPrompt,
+      skillId,
+      result: isCorrect
+        ? safeCredits > 0
+          ? `Correct (+${safeCredits} pts)`
+          : 'Correct'
+        : 'Needs Retry',
+      completionStatus: 'ATTEMPTED',
+      syncedFromOffline: attemptRecord.syncedFromOffline,
+      details: {
+        attemptType: attemptRecord.attemptType,
+        creditsAwarded: attemptRecord.creditsAwarded,
+        scoreChange: attemptRecord.scoreChange,
+      },
+      occurredAt,
+      timestamp: attemptRecord.timestamp,
+    });
+    if (collectedEvents.length > 5000) {
+      collectedEvents.pop();
+    }
+
+    loginActivityStore.recordSessionActivity({
+      studentId: user.id,
+      sessionId,
+      at: new Date().toISOString(),
+    });
+    return { attempt: attemptRecord, isDuplicate: false };
+  };
+
+  // 2. Telemetry Event Collection Endpoint (Authenticated, idempotent)
   app.post('/api/telemetry/event', requireAuth, (req: AuthedRequest, res: Response) => {
     try {
-      const { eventType, skillId, details } = req.body;
-      if (!eventType) {
+      const { eventType } = req.body || {};
+      if (!eventType || typeof eventType !== 'string') {
         return res.status(400).json({ error: 'Missing required field: eventType' });
       }
 
-      const eventRecord: TelemetryEvent = {
-        id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        studentId: req.authUser!.id,
-        studentName: req.authUser!.name,
-        eventType,
-        skillId,
-        details: details || {},
-        timestamp: new Date().toISOString(),
-      };
+      const { event, isDuplicate } = upsertTelemetryEvent(
+        req.authUser!,
+        req.authSessionId,
+        req.body
+      );
+      if (!isDuplicate) persistAppData();
 
-      collectedEvents.unshift(eventRecord);
-      if (collectedEvents.length > 5000) {
-        collectedEvents.pop();
-      }
-      persistAppData();
-
-      return res.status(201).json({
+      return res.status(isDuplicate ? 200 : 201).json({
         success: true,
-        message: 'Telemetry event recorded successfully',
-        event: eventRecord,
+        duplicate: isDuplicate,
+        message: isDuplicate
+          ? 'Duplicate event ignored safely'
+          : 'Telemetry event recorded successfully',
+        event,
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Internal Server Error' });
     }
   });
 
-  // 3. Question Attempt & Learning Action Collection Endpoint (Student-scoped)
+  // 3. Question Attempt & Learning Action Collection Endpoint (Student-scoped, idempotent)
   app.post('/api/telemetry/attempt', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
     try {
-      const {
-        skillId,
-        attemptType,
-        questionId,
-        questionPrompt,
-        selectedAnswer,
-        correctAnswer,
-        isCorrect,
-        scoreChange,
-        creditsAwarded,
-        timeSpentMs,
-      } = req.body;
-
+      const { skillId, isCorrect } = req.body || {};
       if (!skillId || isCorrect === undefined) {
         return res.status(400).json({ error: 'Missing required fields: skillId, isCorrect' });
       }
 
-      const safeCredits = Boolean(isCorrect)
-        ? Math.min(100, Math.max(0, Math.round(Number(creditsAwarded) || 0)))
-        : 0;
+      const { attempt, isDuplicate } = upsertQuestionAttempt(
+        req.authUser!,
+        req.authSessionId,
+        req.body
+      );
+      if (!isDuplicate) persistAppData();
 
-      const attemptRecord: QuestionAttemptRecord = {
-        id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        studentId: req.authUser!.id,
-        studentName: req.authUser!.name,
-        skillId,
-        attemptType: attemptType || 'PRACTICE',
-        questionId,
-        questionPrompt: questionPrompt || 'Math Problem',
-        selectedAnswer,
-        correctAnswer,
-        isCorrect: Boolean(isCorrect),
-        scoreChange: Number(scoreChange) || 0,
-        creditsAwarded: safeCredits,
-        timeSpentMs: Math.max(0, Number(timeSpentMs) || 0),
-        timestamp: new Date().toISOString(),
-      };
-
-      collectedAttempts.unshift(attemptRecord);
-      if (collectedAttempts.length > 5000) {
-        collectedAttempts.pop();
-      }
-
-      if (safeCredits > 0 && studentRecords[attemptRecord.studentId]) {
-        const currentCredits = Math.max(
-          0,
-          Math.round(Number(studentRecords[attemptRecord.studentId].creditPoints) || 0)
-        );
-        studentRecords[attemptRecord.studentId].creditPoints = currentCredits + safeCredits;
-        studentRecords[attemptRecord.studentId].updatedAt = attemptRecord.timestamp;
-      }
-
-      collectedEvents.unshift({
-        id: `evt-${Date.now()}-att`,
-        studentId: attemptRecord.studentId,
-        studentName: attemptRecord.studentName,
-        eventType: isCorrect ? 'QUESTION_CORRECT' : 'QUESTION_INCORRECT',
-        skillId,
-        details: {
-          attemptType: attemptRecord.attemptType,
-          creditsAwarded: attemptRecord.creditsAwarded,
-          scoreChange: attemptRecord.scoreChange,
-        },
-        timestamp: attemptRecord.timestamp,
-      });
-      persistAppData();
-
-      return res.status(201).json({
+      return res.status(isDuplicate ? 200 : 201).json({
         success: true,
-        message: 'Question attempt recorded successfully',
-        attempt: attemptRecord,
+        duplicate: isDuplicate,
+        message: isDuplicate
+          ? 'Duplicate attempt ignored safely'
+          : 'Question attempt recorded successfully',
+        attempt,
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Internal Server Error' });
+    }
+  });
+
+  // 3b. Offline Queue Batch Sync Endpoint (Student-scoped, idempotent)
+  app.post('/api/telemetry/batch', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
+    try {
+      const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 100) : [];
+      const syncedIds: string[] = [];
+      const duplicateIds: string[] = [];
+      const failedIds: string[] = [];
+      let dirty = false;
+
+      for (const item of items) {
+        const itemId = typeof item?.id === 'string' ? item.id.slice(0, 120) : '';
+        if (!itemId) continue;
+        try {
+          if (item.kind === 'EVENT' && item.payload?.eventType) {
+            const { isDuplicate } = upsertTelemetryEvent(req.authUser!, req.authSessionId, {
+              ...item.payload,
+              clientEventId: item.payload.clientEventId || itemId,
+              occurredAt: item.occurredAt || item.payload.occurredAt,
+              syncedFromOffline: true,
+            });
+            if (isDuplicate) duplicateIds.push(itemId);
+            else {
+              syncedIds.push(itemId);
+              dirty = true;
+            }
+          } else if (
+            item.kind === 'ATTEMPT' &&
+            item.payload?.skillId &&
+            item.payload?.isCorrect !== undefined
+          ) {
+            const { isDuplicate } = upsertQuestionAttempt(req.authUser!, req.authSessionId, {
+              ...item.payload,
+              clientAttemptId: item.payload.clientAttemptId || itemId,
+              occurredAt: item.occurredAt || item.payload.occurredAt,
+              syncedFromOffline: true,
+            });
+            if (isDuplicate) duplicateIds.push(itemId);
+            else {
+              syncedIds.push(itemId);
+              dirty = true;
+            }
+          } else {
+            failedIds.push(itemId);
+          }
+        } catch {
+          failedIds.push(itemId);
+        }
+      }
+
+      if (dirty) persistAppData();
+      return res.json({
+        success: true,
+        syncedIds,
+        duplicateIds,
+        failedIds,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Batch sync failed' });
     }
   });
 
@@ -1591,6 +1836,7 @@ async function startServer() {
       const ownerId = req.authUser!.id;
       const safeCredits = Math.max(0, Math.round(Number(student.creditPoints) || 0));
       const safeCompleted = Math.max(0, Math.round(Number(student.completedActivitiesCount) || 0));
+      const nowIso = new Date().toISOString();
       studentRecords[ownerId] = {
         id: ownerId,
         name: req.authUser!.name,
@@ -1601,9 +1847,14 @@ async function startServer() {
         completedActivitiesCount: safeCompleted,
         skills: student.skills || {},
         lastActive: 'Just now',
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
       persistAppData();
+      loginActivityStore.recordSessionActivity({
+        studentId: ownerId,
+        sessionId: req.authSessionId,
+        at: nowIso,
+      });
 
       return res.json({
         success: true,
@@ -1935,6 +2186,353 @@ async function startServer() {
         return res.status(404).json({ error: 'Ranking data is not available yet.' });
       }
       return res.json({ rank: childRank });
+    }
+  );
+
+  // ==========================================
+  // STUDENT SESSION HEARTBEAT & UNEXPECTED DISCONNECT ENDPOINTS
+  // ==========================================
+  app.post(
+    '/api/student/session/heartbeat',
+    requireRole('STUDENT'),
+    (req: AuthedRequest, res: Response) => {
+      const updated = loginActivityStore.touchSessionHeartbeat({
+        studentId: req.authUser!.id,
+        sessionId: req.authSessionId,
+      });
+      return res.json({
+        success: true,
+        sessionStatus: updated?.sessionStatus || 'ACTIVE',
+        lastActiveAt: updated?.lastActiveAt || new Date().toISOString(),
+      });
+    }
+  );
+
+  // Called via navigator.sendBeacon on pagehide/beforeunload (never sets logoutAt!)
+  app.post('/api/student/session/disconnect', (req: Request, res: Response) => {
+    const origin = req.headers.origin;
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    const hasCustomHeader = req.headers['x-requested-with'] === 'LearningGPS';
+    if (!hasCustomHeader && origin && expectedHost) {
+      try {
+        if (new URL(origin).host !== expectedHost) {
+          return res.status(403).json({ error: 'Invalid origin' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Invalid origin' });
+      }
+    }
+    const token = getSessionTokenFromReq(req);
+    const verified = authStore.verifySessionToken(token);
+    if (!verified || verified.user.role !== 'STUDENT') {
+      return res.status(204).end();
+    }
+    loginActivityStore.markSessionDisconnected({
+      studentId: verified.user.id,
+      sessionId: verified.session.sessionId,
+    });
+    return res.status(204).end();
+  });
+
+  // ==========================================
+  // TEACHER-ONLY STUDENT ACTIVITY MONITORING ENDPOINTS
+  // ==========================================
+  const INACTIVE_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours without activity
+
+  const formatFriendlyEventTitle = (evt: TelemetryEvent): string => {
+    const name = evt.activityName || (evt.skillId ? evt.skillId.replace(/-/g, ' ') : 'Activity');
+    switch (evt.eventType) {
+      case 'LESSON_OPENED':
+      case 'LESSON_STARTED':
+        return `Opened ${name}`;
+      case 'LESSON_COMPLETED':
+        return `Completed lesson: ${name}`;
+      case 'DIAGNOSTIC_EVALUATION_COMPLETED':
+      case 'DIAGNOSTIC_COMPLETED':
+        return `Completed skill check (${name})`;
+      case 'QUESTION_CORRECT':
+        return `Answered correctly: ${name}`;
+      case 'QUESTION_INCORRECT':
+        return `Attempted question: ${name}`;
+      case 'QUIZ_COMPLETED':
+      case 'QUIZ_SCORED':
+        return evt.result ? `Quiz completed — ${evt.result}` : `Completed quiz: ${name}`;
+      case 'MATH_PUZZLE_ATTEMPTED':
+      case 'PUZZLE_ATTEMPTED':
+        return `Attempted Maths puzzle: ${name}`;
+      case 'MATH_PUZZLE_SOLVED':
+      case 'PUZZLE_SOLVED':
+        return `Completed Maths puzzle: ${name}`;
+      case 'POINTS_EARNED':
+        return evt.result ? `Earned ${evt.result}` : `Earned points (${name})`;
+      case 'ACHIEVEMENT_RECEIVED':
+      case 'SKILL_MASTERED':
+        return `Achievement earned: ${name}`;
+      case 'SUBJECT_SWITCHED':
+        return `Switched subject to ${evt.details?.activeSubject === 'ENGLISH' ? 'English' : 'Maths'}`;
+      case 'PROGRESS_UPDATED':
+        return `Progress updated (${name})`;
+      default:
+        return evt.activityName || evt.eventType.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+    }
+  };
+
+  app.get(
+    '/api/teacher/monitoring/overview',
+    requireRole('TEACHER'),
+    (req: AuthedRequest, res: Response) => {
+      const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+      const gradeFilter = typeof req.query.grade === 'string' ? req.query.grade.trim() : '';
+      const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+      const nowMs = Date.now();
+
+      const allStudents = authStore.listStudents().filter((s) => s.status === 'ACTIVE');
+
+      const items = allStudents.map((stu) => {
+        const summary = computeStudentSummary(stu);
+        const loginRecords = loginActivityStore.getRecordsForStudent(stu.id, 100);
+        const latestLogin = loginRecords[0] || null;
+        const events = collectedEvents.filter((e) => e.studentId === stu.id);
+        const attempts = collectedAttempts.filter((a) => a.studentId === stu.id);
+        const offlineSyncedCount = events.filter((e) => e.syncedFromOffline).length;
+
+        const lastConfirmedActivityAt =
+          events[0]?.occurredAt || events[0]?.timestamp || latestLogin?.lastConfirmedActivityAt || null;
+        const lastActiveAt =
+          latestLogin?.lastActiveAt || lastConfirmedActivityAt || summary.lastActiveAt || stu.updatedAt;
+        const lastActiveMs = lastActiveAt ? new Date(lastActiveAt).getTime() : 0;
+        const inactiveMinutes = lastActiveMs
+          ? Math.max(0, Math.round((nowMs - lastActiveMs) / 60000))
+          : null;
+        const isInactiveRecently =
+          !lastActiveMs || nowMs - lastActiveMs > INACTIVE_THRESHOLD_MS;
+
+        const sessionStatus = latestLogin?.sessionStatus || 'OFFLINE';
+
+        // Build compact chronological progress curve from attempts (up to 12 points)
+        const chronoAttempts = attempts.slice(0, 60).reverse();
+        let runningCorrect = 0;
+        const progressOverTime = chronoAttempts.map((att, idx) => {
+          if (att.isCorrect) runningCorrect += 1;
+          return {
+            index: idx + 1,
+            timestamp: att.occurredAt || att.timestamp,
+            accuracyPercent: Math.round((runningCorrect / (idx + 1)) * 100),
+            skillId: att.skillId,
+          };
+        }).slice(-12);
+
+        return {
+          id: stu.id,
+          name: stu.name,
+          email: stu.email,
+          grade: summary.grade,
+          sessionId: latestLogin?.sessionId || null,
+          sessionStatus,
+          loginAt: latestLogin?.timestamp || null,
+          lastActiveAt,
+          lastConfirmedActivityAt,
+          disconnectedAt: latestLogin?.disconnectedAt || null,
+          logoutAt: latestLogin?.logoutAt || null,
+          durationSeconds: latestLogin?.durationSeconds ?? null,
+          totalLogins: loginRecords.length,
+          completedCount: summary.completedLessonsCount,
+          attemptsCount: summary.metrics.totalAttempts,
+          correctCount: summary.metrics.correctCount,
+          quizAccuracy: summary.metrics.accuracyRate,
+          overallProgress: summary.overallProgress,
+          creditPoints: summary.creditPoints,
+          eventsCount: events.length,
+          offlineSyncedCount,
+          inactiveMinutes,
+          isInactiveRecently,
+          progressOverTime,
+        };
+      });
+
+      const filtered = items.filter((item) => {
+        if (gradeFilter && gradeFilter !== 'ALL' && item.grade !== gradeFilter) return false;
+        if (statusFilter && statusFilter !== 'ALL') {
+          if (statusFilter === 'INACTIVE' && !item.isInactiveRecently) return false;
+          if (statusFilter !== 'INACTIVE' && item.sessionStatus !== statusFilter) return false;
+        }
+        if (search) {
+          const hit =
+            item.name.toLowerCase().includes(search) ||
+            item.id.toLowerCase().includes(search) ||
+            item.email.toLowerCase().includes(search) ||
+            item.grade.toLowerCase().includes(search);
+          if (!hit) return false;
+        }
+        return true;
+      });
+
+      return res.json({
+        summary: {
+          totalStudents: items.length,
+          activeNow: items.filter((i) => i.sessionStatus === 'ACTIVE').length,
+          interrupted: items.filter((i) => i.sessionStatus === 'INTERRUPTED').length,
+          offline: items.filter((i) => i.sessionStatus === 'OFFLINE' || i.sessionStatus === 'ENDED').length,
+          inactiveRecently: items.filter((i) => i.isInactiveRecently).length,
+          totalActivities: collectedEvents.length,
+        },
+        students: filtered,
+      });
+    }
+  );
+
+  app.get(
+    '/api/teacher/monitoring/students/:studentId',
+    requireRole('TEACHER'),
+    (req: AuthedRequest, res: Response) => {
+      const studentId = typeof req.params.studentId === 'string' ? req.params.studentId.trim() : '';
+      const stuUser = authStore.getUserById(studentId);
+      if (!stuUser || stuUser.role !== 'STUDENT') {
+        return res.status(404).json({ error: 'Student not found.' });
+      }
+
+      const summary = computeStudentSummary({
+        id: stuUser.id,
+        name: stuUser.name,
+        email: stuUser.email,
+        role: stuUser.role,
+        status: stuUser.status,
+        grade: stuUser.grade,
+        language: stuUser.language,
+        linkedStudentIds: stuUser.linkedStudentIds,
+        createdAt: stuUser.createdAt,
+        updatedAt: stuUser.updatedAt,
+      });
+
+      const loginHistory = loginActivityStore.getRecordsForStudent(studentId, 50);
+      const events = collectedEvents.filter((e) => e.studentId === studentId).slice(0, 200);
+      const attempts = collectedAttempts.filter((a) => a.studentId === studentId).slice(0, 200);
+
+      // Build unified chronological timeline (newest last or newest first — return sorted newest-first with exact ISO timestamps)
+      type TimelineEntry = {
+        id: string;
+        timestamp: string;
+        kind: 'LOGIN' | 'LOGOUT' | 'DISCONNECT' | 'ACTIVITY' | 'QUIZ' | 'ACHIEVEMENT' | 'POINTS';
+        title: string;
+        detail?: string;
+        result?: string;
+        completionStatus: string;
+        syncState: 'CONFIRMED' | 'SYNCED_AFTER_RECONNECT';
+        sessionId?: string;
+      };
+
+      const timeline: TimelineEntry[] = [];
+
+      for (const rec of loginHistory) {
+        timeline.push({
+          id: `tl-login-${rec.id}`,
+          timestamp: rec.timestamp,
+          kind: 'LOGIN',
+          title: 'Logged in',
+          detail: `${rec.grade} • Session ${rec.sessionId || rec.id}`,
+          completionStatus: 'CONFIRMED',
+          syncState: 'CONFIRMED',
+          sessionId: rec.sessionId,
+        });
+        if (rec.disconnectedAt && !rec.logoutAt) {
+          const lastConf = rec.lastConfirmedActivityAt || rec.timestamp;
+          timeline.push({
+            id: `tl-disc-${rec.id}`,
+            timestamp: rec.disconnectedAt,
+            kind: 'DISCONNECT',
+            title: 'Connection lost',
+            detail: `Unexpected disconnect (not a logout). Last confirmed activity recorded.`,
+            result: lastConf,
+            completionStatus: 'INTERRUPTED',
+            syncState: 'CONFIRMED',
+            sessionId: rec.sessionId,
+          });
+        }
+        if (rec.logoutAt) {
+          timeline.push({
+            id: `tl-logout-${rec.id}`,
+            timestamp: rec.logoutAt,
+            kind: 'LOGOUT',
+            title: 'Logged out',
+            detail:
+              typeof rec.durationSeconds === 'number'
+                ? `Session duration: ${Math.max(1, Math.round(rec.durationSeconds / 60))} min`
+                : 'Ended cleanly',
+            completionStatus: 'ENDED',
+            syncState: 'CONFIRMED',
+            sessionId: rec.sessionId,
+          });
+        }
+      }
+
+      for (const evt of events) {
+        const isAch = evt.eventType === 'ACHIEVEMENT_RECEIVED' || evt.eventType === 'SKILL_MASTERED';
+        const isPts = evt.eventType === 'POINTS_EARNED';
+        const isQuiz =
+          evt.eventType === 'QUESTION_CORRECT' ||
+          evt.eventType === 'QUESTION_INCORRECT' ||
+          evt.eventType === 'QUIZ_COMPLETED' ||
+          evt.eventType === 'QUIZ_SCORED' ||
+          evt.eventType === 'DIAGNOSTIC_EVALUATION_COMPLETED' ||
+          evt.eventType === 'DIAGNOSTIC_COMPLETED';
+
+        timeline.push({
+          id: `tl-evt-${evt.id}`,
+          timestamp: evt.occurredAt || evt.timestamp,
+          kind: isAch ? 'ACHIEVEMENT' : isPts ? 'POINTS' : isQuiz ? 'QUIZ' : 'ACTIVITY',
+          title: formatFriendlyEventTitle(evt),
+          detail: evt.skillId ? `Topic: ${evt.skillId.replace(/-/g, ' ')}` : undefined,
+          result: evt.result,
+          completionStatus: evt.completionStatus || 'CONFIRMED',
+          syncState: evt.syncedFromOffline ? 'SYNCED_AFTER_RECONNECT' : 'CONFIRMED',
+          sessionId: evt.sessionId,
+        });
+      }
+
+      timeline.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+      // Progress over time from real attempts
+      const chronoAttempts = attempts.slice().reverse();
+      let correctRunning = 0;
+      const progressOverTime = chronoAttempts.map((att, idx) => {
+        if (att.isCorrect) correctRunning += 1;
+        return {
+          index: idx + 1,
+          timestamp: att.occurredAt || att.timestamp,
+          accuracyPercent: Math.round((correctRunning / (idx + 1)) * 100),
+          skillId: att.skillId,
+          isCorrect: att.isCorrect,
+        };
+      });
+
+      const latestLogin = loginHistory[0] || null;
+      const lastConfirmedActivityAt =
+        events[0]?.occurredAt || events[0]?.timestamp || latestLogin?.lastConfirmedActivityAt || null;
+
+      return res.json({
+        student: {
+          id: stuUser.id,
+          name: stuUser.name,
+          email: stuUser.email,
+          grade: summary.grade,
+          sessionStatus: latestLogin?.sessionStatus || 'OFFLINE',
+          lastActiveAt: latestLogin?.lastActiveAt || lastConfirmedActivityAt || stuUser.updatedAt,
+          lastConfirmedActivityAt,
+          logoutAt: latestLogin?.logoutAt || null,
+          disconnectedAt: latestLogin?.disconnectedAt || null,
+          durationSeconds: latestLogin?.durationSeconds ?? null,
+          overallProgress: summary.overallProgress,
+          completedCount: summary.completedLessonsCount,
+          creditPoints: summary.creditPoints,
+          quizAccuracy: summary.metrics.accuracyRate,
+          totalAttempts: summary.metrics.totalAttempts,
+          correctCount: summary.metrics.correctCount,
+        },
+        loginHistory,
+        quizResults: attempts.slice(0, 50),
+        progressOverTime,
+        timeline: timeline.slice(0, 200),
+      });
     }
   );
 

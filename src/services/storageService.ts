@@ -241,7 +241,10 @@ class StorageService {
       studentId: updated.id,
       studentName: updated.name,
       eventType: 'DIAGNOSTIC_EVALUATION_COMPLETED',
+      activityName: `${updated.activeSubject === 'ENGLISH' ? 'English' : 'Maths'} Skill Check`,
       skillId: updated.activeSkillId,
+      result: `${Object.values(answers).filter(Boolean).length}/${Object.keys(answers).length} (+${bonusCredits} pts)`,
+      completionStatus: 'COMPLETED',
       details: {
         answers,
         bonusCreditsAwarded: bonusCredits,
@@ -345,6 +348,19 @@ class StorageService {
 
     this.saveStudent(updated);
 
+    if (masteryAchieved) {
+      const skillName = FOUNDATIONAL_SKILLS.find((s) => s.id === skillId)?.name || skillId;
+      void apiService.logEvent({
+        studentId: updated.id,
+        studentName: updated.name,
+        eventType: 'ACHIEVEMENT_RECEIVED',
+        activityName: `Mastered ${skillName}`,
+        skillId,
+        result: '+50 bonus pts',
+        completionStatus: 'EARNED',
+      });
+    }
+
     // Asynchronously dispatch attempt data to backend
     const attemptPrompt = meta?.questionPrompt || `Practice problem for ${skillId}`;
     const selAnswer = meta?.selectedAnswer ?? (isCorrect ? 'Correct' : 'Incorrect');
@@ -436,6 +452,16 @@ class StorageService {
     updated.creditPoints += 100;
 
     this.saveStudent(updated);
+    const skillName = FOUNDATIONAL_SKILLS.find((s) => s.id === currentSkillId)?.name || currentSkillId;
+    void apiService.logEvent({
+      studentId: updated.id,
+      studentName: updated.name,
+      eventType: 'ACHIEVEMENT_RECEIVED',
+      activityName: `Mastered ${skillName}`,
+      skillId: currentSkillId,
+      result: '+100 bonus pts',
+      completionStatus: 'EARNED',
+    });
     void firestoreService.syncStudentProfile(updated, { completedLessonsDelta: 1 });
     void firestoreService.logStudyActivity({
       student: updated,
@@ -458,6 +484,18 @@ class StorageService {
     const updated = JSON.parse(JSON.stringify(student)) as Student;
     updated.creditPoints = (typeof updated.creditPoints === 'number' ? updated.creditPoints : 120) + points;
     this.saveStudent(updated);
+    if (points > 0) {
+      void apiService.logEvent({
+        studentId: updated.id,
+        studentName: updated.name,
+        eventType: 'POINTS_EARNED',
+        activityName: 'Learning Reward',
+        skillId: updated.activeSkillId,
+        result: `+${points} pts`,
+        completionStatus: 'EARNED',
+        details: { points, totalPoints: updated.creditPoints },
+      });
+    }
     return updated;
   }
 }

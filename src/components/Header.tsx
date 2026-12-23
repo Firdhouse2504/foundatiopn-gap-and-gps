@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Student, UserRole, SubjectType } from '../types';
 import { soundService } from '../services/soundService';
+import { AutoSaveIndicator } from './AutoSaveIndicator';
 
 interface HeaderProps {
   student?: Student;
@@ -97,17 +98,20 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right Controls */}
       <div className="flex items-center space-x-2 sm:space-x-3">
-        {/* Credit Points Badge for Learner */}
+        {/* Automatic Save Status & Credit Points Badge for Learner */}
         {currentRole === 'CHILD' && (
-          <div
-            id="header-credit-points"
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-amber-50 to-yellow-50 hover:from-amber-100 hover:to-yellow-100 border border-amber-200/80 rounded-xl text-xs font-black text-amber-900 shadow-xs transition-all cursor-default"
-            title="Your learning points!"
-          >
-            <span className="text-sm sm:text-base leading-none">⭐</span>
-            <span className="font-black text-slate-900">{student?.creditPoints ?? 0}</span>
-            <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wide hidden md:inline">Points</span>
-          </div>
+          <>
+            <AutoSaveIndicator />
+            <div
+              id="header-credit-points"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-amber-50 to-yellow-50 hover:from-amber-100 hover:to-yellow-100 border border-amber-200/80 rounded-xl text-xs font-black text-amber-900 shadow-xs transition-all cursor-default"
+              title="Your learning points!"
+            >
+              <span className="text-sm sm:text-base leading-none">⭐</span>
+              <span className="font-black text-slate-900">{student?.creditPoints ?? 0}</span>
+              <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wide hidden md:inline">Points</span>
+            </div>
+          </>
         )}
 
         {/* Language Switcher Button */}

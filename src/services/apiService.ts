@@ -1,10 +1,16 @@
 import { Student } from '../types';
+import { activityQueueService } from './activityQueueService';
 
 export interface TelemetryPayload {
   studentId?: string;
   studentName?: string;
   eventType: string;
+  activityName?: string;
   skillId?: string;
+  result?: string;
+  completionStatus?: 'STARTED' | 'COMPLETED' | 'ATTEMPTED' | 'IN_PROGRESS' | 'EARNED' | 'UPDATED';
+  clientEventId?: string;
+  occurredAt?: string;
   details?: Record<string, any>;
 }
 
@@ -21,6 +27,8 @@ export interface AttemptPayload {
   scoreChange: number;
   creditsAwarded: number;
   timeSpentMs?: number;
+  clientAttemptId?: string;
+  occurredAt?: string;
 }
 
 class ApiService {
@@ -31,46 +39,19 @@ class ApiService {
     'X-Requested-With': 'LearningGPS',
   };
 
-  // Send an interaction event to backend data collector
+  // Send an interaction event via reliable offline-capable queue
   public async logEvent(payload: TelemetryPayload): Promise<void> {
-    try {
-      await fetch(`${this.baseUrl}/telemetry/event`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: this.headers,
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      // Graceful offline degradation
-    }
+    await activityQueueService.sendEvent(payload);
   }
 
-  // Send a learning question attempt to backend
+  // Send a learning question attempt via reliable offline-capable queue
   public async recordAttempt(payload: AttemptPayload): Promise<void> {
-    try {
-      await fetch(`${this.baseUrl}/telemetry/attempt`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: this.headers,
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      // Graceful offline degradation
-    }
+    await activityQueueService.sendAttempt(payload);
   }
 
-  // Sync complete student state to backend
+  // Sync complete student state via reliable offline-capable queue
   public async syncStudent(student: Student): Promise<void> {
-    try {
-      await fetch(`${this.baseUrl}/students/sync`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: this.headers,
-        body: JSON.stringify(student),
-      });
-    } catch {
-      // Graceful offline degradation
-    }
+    await activityQueueService.sendStudentSync(student as unknown as Record<string, any>);
   }
 
   // Fetch backend data collection summary (Teacher ONLY — server returns 403 otherwise)

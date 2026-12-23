@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Student, UserRole, NavigationTab, Question, SubjectType } from './types';
 import { storageService } from './services/storageService';
 import { firestoreService } from './services/firestoreService';
+import { activityQueueService } from './services/activityQueueService';
 import { soundService } from './services/soundService';
 import {
   authService,
@@ -10,24 +11,49 @@ import {
   ROLE_DASHBOARD_PATH,
   ROLE_DISPLAY_LABEL,
 } from './services/authService';
-import { Header } from './components/Header';
-import { BottomNav } from './components/BottomNav';
 import { OnboardingView } from './views/OnboardingView';
-import { AuthView } from './views/AuthView';
-import { ProfileSetupView } from './views/ProfileSetupView';
-import { SkillCheckView } from './views/SkillCheckView';
-import { SkillResultView } from './views/SkillResultView';
-import { HomeView } from './views/HomeView';
-import { LearnView } from './views/LearnView';
-import { PracticeView } from './views/PracticeView';
-import { JourneyView } from './views/JourneyView';
-import { ProfileView } from './views/ProfileView';
-import { MathPuzzlesView } from './views/MathPuzzlesView';
-import { ParentDashboardView } from './views/ParentDashboardView';
-import { TeacherDashboardView } from './views/TeacherDashboardView';
-import { AdaptiveRemediationModal } from './views/AdaptiveRemediationModal';
-import { ReassessmentModal } from './views/ReassessmentModal';
-import { MasterySuccessModal } from './views/MasterySuccessModal';
+
+const Header = lazy(() => import('./components/Header').then((m) => ({ default: m.Header })));
+const BottomNav = lazy(() => import('./components/BottomNav').then((m) => ({ default: m.BottomNav })));
+const AuthView = lazy(() => import('./views/AuthView').then((m) => ({ default: m.AuthView })));
+const ProfileSetupView = lazy(() =>
+  import('./views/ProfileSetupView').then((m) => ({ default: m.ProfileSetupView }))
+);
+const SkillCheckView = lazy(() =>
+  import('./views/SkillCheckView').then((m) => ({ default: m.SkillCheckView }))
+);
+const SkillResultView = lazy(() =>
+  import('./views/SkillResultView').then((m) => ({ default: m.SkillResultView }))
+);
+const HomeView = lazy(() => import('./views/HomeView').then((m) => ({ default: m.HomeView })));
+const LearnView = lazy(() => import('./views/LearnView').then((m) => ({ default: m.LearnView })));
+const PracticeView = lazy(() =>
+  import('./views/PracticeView').then((m) => ({ default: m.PracticeView }))
+);
+const JourneyView = lazy(() =>
+  import('./views/JourneyView').then((m) => ({ default: m.JourneyView }))
+);
+const ProfileView = lazy(() =>
+  import('./views/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const MathPuzzlesView = lazy(() =>
+  import('./views/MathPuzzlesView').then((m) => ({ default: m.MathPuzzlesView }))
+);
+const ParentDashboardView = lazy(() =>
+  import('./views/ParentDashboardView').then((m) => ({ default: m.ParentDashboardView }))
+);
+const TeacherDashboardView = lazy(() =>
+  import('./views/TeacherDashboardView').then((m) => ({ default: m.TeacherDashboardView }))
+);
+const AdaptiveRemediationModal = lazy(() =>
+  import('./views/AdaptiveRemediationModal').then((m) => ({ default: m.AdaptiveRemediationModal }))
+);
+const ReassessmentModal = lazy(() =>
+  import('./views/ReassessmentModal').then((m) => ({ default: m.ReassessmentModal }))
+);
+const MasterySuccessModal = lazy(() =>
+  import('./views/MasterySuccessModal').then((m) => ({ default: m.MasterySuccessModal }))
+);
 
 function normalizePath(pathname: string): string {
   if (!pathname || pathname === '/') return '/';
@@ -247,6 +273,43 @@ export default function App() {
     };
   }, [authUser?.id, authUser?.role]);
 
+  // Reliable Student session heartbeat, offline queue activation, and unexpected disconnect beacon
+  useEffect(() => {
+    if (authUser?.role !== 'STUDENT') {
+      activityQueueService.setActiveStudent(null);
+      return;
+    }
+
+    activityQueueService.setActiveStudent(authUser.id);
+    void activityQueueService.sendHeartbeat();
+
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void activityQueueService.sendHeartbeat();
+      }
+    }, 30000);
+
+    const handlePageHide = () => {
+      activityQueueService.sendDisconnectBeacon();
+    };
+
+    const handleVisForHeartbeat = () => {
+      if (document.visibilityState === 'visible') {
+        void activityQueueService.sendHeartbeat();
+        void activityQueueService.flushQueue();
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisForHeartbeat);
+
+    return () => {
+      window.clearInterval(heartbeatTimer);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisForHeartbeat);
+    };
+  }, [authUser?.id, authUser?.role]);
+
   // Sync student changes ONLY for verified STUDENT role
   const handleUpdateStudent = (updatedStudent: Student) => {
     if (authUser?.role !== 'STUDENT') return;
@@ -395,22 +458,24 @@ export default function App() {
     <div className="min-h-screen bg-[#f8f9ff] text-[#061d32] flex flex-col font-body selection:bg-[#d1e4ff] selection:text-[#005da7]">
         {/* Top Universal App Bar (only shown on authenticated dashboard views) */}
         {authUser && isOnDashboard && studentFlowView === 'MAIN' && (
-          <Header
-            student={headerStudent}
-            userRole={effectiveRole}
-            language={headerStudent.language}
-            onToggleLanguage={handleLanguageChange}
-            activeSubject={authUser.role === 'STUDENT' ? student.activeSubject : undefined}
-            onSwitchSubject={authUser.role === 'STUDENT' ? handleSwitchSubject : undefined}
-            onLogout={handleLogout}
-            onNavigateHome={() => {
-              if (authUser.role === 'STUDENT') {
-                setCurrentTab('HOME');
-              } else {
-                navigate(ROLE_DASHBOARD_PATH[authUser.role]);
-              }
-            }}
-          />
+          <Suspense fallback={null}>
+            <Header
+              student={headerStudent}
+              userRole={effectiveRole}
+              language={headerStudent.language}
+              onToggleLanguage={handleLanguageChange}
+              activeSubject={authUser.role === 'STUDENT' ? student.activeSubject : undefined}
+              onSwitchSubject={authUser.role === 'STUDENT' ? handleSwitchSubject : undefined}
+              onLogout={handleLogout}
+              onNavigateHome={() => {
+                if (authUser.role === 'STUDENT') {
+                  setCurrentTab('HOME');
+                } else {
+                  navigate(ROLE_DASHBOARD_PATH[authUser.role]);
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Access Denied Redirect Banner inside authenticated dashboards */}
@@ -437,6 +502,13 @@ export default function App() {
 
         {/* Main Viewport Container */}
         <main className="flex-1 flex flex-col">
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center p-10 text-sm font-semibold text-slate-500">
+                Loading…
+              </div>
+            }
+          >
           {/* UNAUTHENTICATED: WELCOME / ONBOARDING */}
           {!authUser && currentPath === '/' && (
             <OnboardingView
@@ -585,46 +657,55 @@ export default function App() {
               )}
             </>
           )}
+          </Suspense>
         </main>
 
         {/* Floating Bottom Navigation Bar (Strictly Student view only) */}
         {authUser?.role === 'STUDENT' && currentPath === '/student' && studentFlowView === 'MAIN' && (
-          <BottomNav currentTab={currentTab} onSelectTab={(tab) => setCurrentTab(tab)} />
+          <Suspense fallback={null}>
+            <BottomNav currentTab={currentTab} onSelectTab={(tab) => setCurrentTab(tab)} />
+          </Suspense>
         )}
 
         {/* MODAL 1: ADAPTIVE REMEDIATION ("Let's Try It Another Way") */}
         {authUser?.role === 'STUDENT' && remediationQuestion && (
-          <AdaptiveRemediationModal
-            question={remediationQuestion}
-            language={student.language}
-            onCloseAndRetry={() => setRemediationQuestion(null)}
-          />
+          <Suspense fallback={null}>
+            <AdaptiveRemediationModal
+              question={remediationQuestion}
+              language={student.language}
+              onCloseAndRetry={() => setRemediationQuestion(null)}
+            />
+          </Suspense>
         )}
 
         {/* MODAL 2: REASSESSMENT CHALLENGE */}
         {authUser?.role === 'STUDENT' && showReassessment && (
-          <ReassessmentModal
-            student={student}
-            onStudentUpdated={handleUpdateStudent}
-            onPassed={handleReassessmentPassed}
-            onClose={() => setShowReassessment(false)}
-          />
+          <Suspense fallback={null}>
+            <ReassessmentModal
+              student={student}
+              onStudentUpdated={handleUpdateStudent}
+              onPassed={handleReassessmentPassed}
+              onClose={() => setShowReassessment(false)}
+            />
+          </Suspense>
         )}
 
         {/* MODAL 3: MASTERY SUCCESS CELEBRATION */}
         {authUser?.role === 'STUDENT' && showMasteryCelebration && (
-          <MasterySuccessModal
-            skillName={masteredSkillInfo.skillName}
-            nextSkillName={masteredSkillInfo.nextSkillName}
-            onContinueLearning={() => {
-              setShowMasteryCelebration(false);
-              setCurrentTab('LEARN');
-            }}
-            onViewJourney={() => {
-              setShowMasteryCelebration(false);
-              setCurrentTab('JOURNEY');
-            }}
-          />
+          <Suspense fallback={null}>
+            <MasterySuccessModal
+              skillName={masteredSkillInfo.skillName}
+              nextSkillName={masteredSkillInfo.nextSkillName}
+              onContinueLearning={() => {
+                setShowMasteryCelebration(false);
+                setCurrentTab('LEARN');
+              }}
+              onViewJourney={() => {
+                setShowMasteryCelebration(false);
+                setCurrentTab('JOURNEY');
+              }}
+            />
+          </Suspense>
         )}
 
     </div>

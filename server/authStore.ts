@@ -41,6 +41,7 @@ export interface SafeUser {
 
 export interface StoredSession {
   tokenHash: string;
+  sessionId?: string;
   userId: string;
   role: AccountRole;
   createdAt: string;
@@ -451,22 +452,24 @@ class AuthStore {
     return { request: req };
   }
 
-  public createSession(user: StoredUser): { token: string; expiresAt: string } {
+  public createSession(user: StoredUser): { token: string; sessionId: string; expiresAt: string } {
     this.pruneExpiredSessions();
     const token = crypto.randomBytes(32).toString('base64url');
     const tokenHash = hashSessionToken(token);
     const now = Date.now();
+    const sessionId = `sess-${now}-${crypto.randomBytes(5).toString('hex')}`;
     const expiresAt = new Date(now + SESSION_TTL_MS).toISOString();
 
     this.db.sessions.push({
       tokenHash,
+      sessionId,
       userId: user.id,
       role: user.role,
       createdAt: new Date(now).toISOString(),
       expiresAt,
     });
     this.persist();
-    return { token, expiresAt };
+    return { token, sessionId, expiresAt };
   }
 
   public verifySessionToken(rawToken: string | null | undefined): {

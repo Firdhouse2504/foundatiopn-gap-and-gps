@@ -9,6 +9,7 @@ import { SongMusicStudioPlayer } from '../components/SongMusicStudioPlayer';
 import { soundService } from '../services/soundService';
 import { storageService } from '../services/storageService';
 import { firestoreService } from '../services/firestoreService';
+import { apiService } from '../services/apiService';
 
 interface LearnViewProps {
   student: Student;
@@ -51,6 +52,7 @@ export const LearnView: React.FC<LearnViewProps> = ({
   const handleSelectSkill = (skillId: string) => {
     soundService.playTapSound();
     setSelectedSkillId(skillId);
+    const chosen = FOUNDATIONAL_SKILLS.find((s) => s.id === skillId);
     if (onStudentUpdated) {
       const updated = storageService.setActiveSkill(student, skillId);
       onStudentUpdated(updated);
@@ -58,10 +60,23 @@ export const LearnView: React.FC<LearnViewProps> = ({
         student: updated,
         eventType: 'LESSON_STARTED',
         skillId,
-        summary: `Opened lesson: ${skillId}`,
+        summary: `Opened lesson: ${chosen?.name || skillId}`,
       });
     }
   };
+
+  // Log initial lesson open once per selected lesson
+  React.useEffect(() => {
+    void apiService.logEvent({
+      studentId: student.id,
+      studentName: student.name,
+      eventType: 'LESSON_OPENED',
+      activityName: `${activeSkill.name} lesson`,
+      skillId: activeSkill.id,
+      completionStatus: 'STARTED',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSkill.id]);
 
   // Math DO Sandbox state
   const [sandboxTens, setSandboxTens] = useState(2);
@@ -83,6 +98,15 @@ export const LearnView: React.FC<LearnViewProps> = ({
     if (newTens === 3 && newOnes === 4 && !hasCompletedDoActivity) {
       setHasCompletedDoActivity(true);
       handleGrantReward(10, 'Target Built Perfectly!');
+      void apiService.logEvent({
+        studentId: student.id,
+        studentName: student.name,
+        eventType: 'LESSON_COMPLETED',
+        activityName: activeSkill.name,
+        skillId: activeSkill.id,
+        result: 'Completed (+10 pts)',
+        completionStatus: 'COMPLETED',
+      });
       void firestoreService.syncStudentProfile(student, { completedLessonsDelta: 1 });
       void firestoreService.logStudyActivity({
         student,
@@ -98,6 +122,15 @@ export const LearnView: React.FC<LearnViewProps> = ({
     if (!hasCompletedDoActivity) {
       setHasCompletedDoActivity(true);
       handleGrantReward(10, 'Grammar Sentence Built!');
+      void apiService.logEvent({
+        studentId: student.id,
+        studentName: student.name,
+        eventType: 'LESSON_COMPLETED',
+        activityName: activeSkill.name,
+        skillId: activeSkill.id,
+        result: 'Completed (+10 pts)',
+        completionStatus: 'COMPLETED',
+      });
       void firestoreService.syncStudentProfile(student, { completedLessonsDelta: 1 });
       void firestoreService.logStudyActivity({
         student,

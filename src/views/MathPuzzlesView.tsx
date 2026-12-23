@@ -143,7 +143,10 @@ export const MathPuzzlesView: React.FC<MathPuzzlesViewProps> = ({
         studentId: student.id,
         studentName: student.name,
         eventType: 'MATH_PUZZLE_SOLVED',
+        activityName: activePuzzle.title,
         skillId: activePuzzle.id,
+        result: `Solved (+${totalRewardCredits} pts)`,
+        completionStatus: 'COMPLETED',
         details: {
           title: activePuzzle.title,
           level: activePuzzle.level,
@@ -207,7 +210,10 @@ export const MathPuzzlesView: React.FC<MathPuzzlesViewProps> = ({
         studentId: student.id,
         studentName: student.name,
         eventType: 'MATH_PUZZLE_ATTEMPTED',
+        activityName: activePuzzle.title,
         skillId: activePuzzle.id,
+        result: 'Attempted',
+        completionStatus: 'ATTEMPTED',
         details: {
           title: activePuzzle.title,
           level: activePuzzle.level,
