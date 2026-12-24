@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { authService, AuthUser, AccountRole, ROLE_DISPLAY_LABEL } from '../services/authService';
+import {
+  authService,
+  AuthUser,
+  AccountRole,
+  AdminAssignmentsOverview,
+  ROLE_DISPLAY_LABEL,
+} from '../services/authService';
+import { firestoreService } from '../services/firestoreService';
 import { soundService } from '../services/soundService';
 
 interface LinkRequestRow {
@@ -11,14 +18,24 @@ interface LinkRequestRow {
   matchedStudentId?: string;
   matchedStudentName?: string;
   matchedStudentGrade?: string;
+  matchedStudentSection?: string;
+  matchedTeacherName?: string;
   status: 'PENDING' | 'APPROVED' | 'DECLINED';
   createdAt: string;
   reviewedAt?: string;
   reviewedBy?: string;
 }
 
-export const TeacherAccountApprovalsPanel: React.FC = () => {
+interface TeacherAccountApprovalsPanelProps {
+  isAdmin?: boolean;
+}
+
+export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanelProps> = ({
+  isAdmin: isAdminProp = false,
+}) => {
   const [users, setUsers] = useState<AuthUser[]>([]);
+  const [isAdmin, setIsAdmin] = useState<boolean>(isAdminProp);
+  const [assignmentsData, setAssignmentsData] = useState<AdminAssignmentsOverview | null>(null);
   const [pendingAccounts, setPendingAccounts] = useState<AuthUser[]>([]);
   const [linkRequests, setLinkRequests] = useState<LinkRequestRow[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -31,7 +48,14 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<AccountRole>('PARENT');
   const [newGrade, setNewGrade] = useState<'Class 3' | 'Class 4' | 'Class 5'>('Class 5');
+  const [newSection, setNewSection] = useState('');
+  const [newAssignedTeacherId, setNewAssignedTeacherId] = useState('');
   const [isCreating, setIsCreating] = useState(false);
+
+  // Admin assignment drafts per studentId
+  const [teacherDraftMap, setTeacherDraftMap] = useState<Record<string, string>>({});
+  const [sectionDraftMap, setSectionDraftMap] = useState<Record<string, string>>({});
+  const [assigningStudentId, setAssigningStudentId] = useState<string | null>(null);
 
   // Manual parent -> student link input
   const [linkEmailMap, setLinkEmailMap] = useState<Record<string, string>>({});
@@ -40,20 +64,39 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const [allUsers, pendingUsers, allLinkReqs] = await Promise.all([
-        authService.getAllUsers(),
+      const [usersMeta, pendingUsers, allLinkReqs] = await Promise.all([
+        authService.getAdminUsersWithMeta(),
         authService.getPendingUsers(),
         authService.getTeacherLinkRequests(),
       ]);
-      setUsers(allUsers);
+      const adminFlag = Boolean(usersMeta.isAdmin || isAdminProp);
+      setUsers(usersMeta.users);
+      setIsAdmin(adminFlag);
       setPendingAccounts(pendingUsers);
       setLinkRequests(allLinkReqs as LinkRequestRow[]);
+
+      if (adminFlag) {
+        const overview = await authService.getAdminAssignments().catch(() => null);
+        setAssignmentsData(overview);
+        if (overview) {
+          const nextTeachers: Record<string, string> = {};
+          const nextSections: Record<string, string> = {};
+          overview.students.forEach((stu) => {
+            nextTeachers[stu.id] = stu.assignedTeacherId || '';
+            nextSections[stu.id] = stu.section || '';
+          });
+          setTeacherDraftMap(nextTeachers);
+          setSectionDraftMap(nextSections);
+        }
+      } else {
+        setAssignmentsData(null);
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not load account management data.');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [isAdminProp]);
 
   useEffect(() => {
     void loadAccounts();
@@ -125,17 +168,78 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
         password: newPassword,
         role: newRole,
         grade: newRole === 'STUDENT' ? newGrade : undefined,
+        section: newRole === 'STUDENT' && newSection.trim() ? newSection.trim() : undefined,
+        assignedTeacherId:
+          newRole === 'STUDENT' && isAdmin && newAssignedTeacherId
+            ? newAssignedTeacherId
+            : undefined,
       });
       soundService.playSuccessChime();
       setSuccessMsg(`Created active ${ROLE_DISPLAY_LABEL[created.role]} account for ${created.email}.`);
       setNewName('');
       setNewEmail('');
       setNewPassword('');
+      setNewSection('');
+      setNewAssignedTeacherId('');
       await loadAccounts();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not create user.');
     } finally {
       setIsCreating(false);
+    }
+  };
+
+  const handleAssignOrTransfer = async (stu: AuthUser) => {
+    const targetTeacherId = (teacherDraftMap[stu.id] || '').trim();
+    if (!targetTeacherId) {
+      setErrorMsg('Please select a teacher before saving.');
+      return;
+    }
+    const targetSection = (sectionDraftMap[stu.id] ?? stu.section ?? '').trim();
+    const isTransfer = Boolean(stu.assignedTeacherId && stu.assignedTeacherId !== targetTeacherId);
+    setAssigningStudentId(stu.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const result = isTransfer
+        ? await authService.transferStudentToTeacher({
+            studentId: stu.id,
+            teacherId: targetTeacherId,
+            section: targetSection,
+          })
+        : await authService.assignStudentToTeacher({
+            studentId: stu.id,
+            teacherId: targetTeacherId,
+            section: targetSection,
+          });
+      const targetTeacher = assignmentsData?.teachers.find((t) => t.id === targetTeacherId);
+      if (stu.firebaseUid && targetTeacher?.firebaseUid) {
+        void firestoreService.syncTeacherAssignment({
+          studentUid: stu.firebaseUid,
+          teacherUid: targetTeacher.firebaseUid,
+          studentName: stu.name,
+          teacherName: targetTeacher.name,
+          grade: (stu.grade || 'Class 5') as 'Class 3' | 'Class 4' | 'Class 5',
+          section: targetSection,
+        });
+      }
+      soundService.playSuccessChime();
+      setSuccessMsg(
+        `${isTransfer ? 'Transferred' : 'Assigned'} ${stu.name} to ${
+          targetTeacher?.name || 'selected teacher'
+        }${
+          result.updatedParentsCount > 0
+            ? ` and automatically updated ${result.updatedParentsCount} linked parent${
+                result.updatedParentsCount === 1 ? '' : 's'
+              }.`
+            : '.'
+        }`
+      );
+      await loadAccounts();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not update teacher assignment.');
+    } finally {
+      setAssigningStudentId(null);
     }
   };
 
@@ -147,7 +251,7 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
     try {
       await authService.linkParentToStudent(parentId, email);
       soundService.playSuccessChime();
-      setSuccessMsg(`Linked parent account to "${email}".`);
+      setSuccessMsg(`Linked parent account to "${email}". The child's assigned teacher was connected automatically.`);
       setLinkEmailMap((prev) => ({ ...prev, [parentId]: '' }));
       await loadAccounts();
     } catch (err: any) {
@@ -189,6 +293,32 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
           <span>{successMsg}</span>
         </div>
       )}
+
+      {/* Scope Banner */}
+      <div
+        className={`p-4 rounded-2xl border text-xs font-semibold flex items-start gap-2.5 ${
+          isAdmin
+            ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+            : 'bg-slate-50 border-slate-200 text-slate-700'
+        }`}
+      >
+        <span className="material-symbols-outlined text-lg shrink-0">
+          {isAdmin ? 'admin_panel_settings' : 'verified_user'}
+        </span>
+        <div>
+          {isAdmin ? (
+            <span>
+              <strong>Administrator view:</strong> You can assign or transfer students between teachers.
+              Each student has one assigned teacher, and linked parents automatically follow any transfer.
+            </span>
+          ) : (
+            <span>
+              <strong>Class Teacher scope:</strong> You only see students assigned to you and their linked
+              parents. Student transfers and new teacher accounts are managed by the school administrator.
+            </span>
+          )}
+        </div>
+      </div>
 
       {/* Pending Account Approvals */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">
@@ -364,7 +494,7 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
               className="flex-1 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold focus:outline-none"
             >
               <option value="PARENT">Parent</option>
-              <option value="TEACHER">Class Teacher</option>
+              {isAdmin && <option value="TEACHER">Class Teacher</option>}
               <option value="STUDENT">Student</option>
             </select>
             {newRole === 'STUDENT' && (
@@ -379,6 +509,34 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
               </select>
             )}
           </div>
+          {newRole === 'STUDENT' && (
+            <>
+              <input
+                type="text"
+                maxLength={12}
+                value={newSection}
+                onChange={(e) => setNewSection(e.target.value)}
+                placeholder="Section (e.g. A, B)"
+                className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              {isAdmin && assignmentsData && assignmentsData.teachers.length > 0 && (
+                <select
+                  value={newAssignedTeacherId}
+                  onChange={(e) => setNewAssignedTeacherId(e.target.value)}
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold focus:outline-none"
+                >
+                  <option value="">Assign Teacher (default: you)</option>
+                  {assignmentsData.teachers
+                    .filter((t) => t.status === 'ACTIVE')
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.email})
+                      </option>
+                    ))}
+                </select>
+              )}
+            </>
+          )}
           <div className="sm:col-span-2">
             <button
               type="submit"
@@ -390,6 +548,144 @@ export const TeacherAccountApprovalsPanel: React.FC = () => {
           </div>
         </form>
       </div>
+
+      {/* Admin: Teacher-Student-Parent Assignment & Transfer Manager */}
+      {isAdmin && assignmentsData && (
+        <div className="bg-white rounded-3xl border border-indigo-200 p-6 shadow-xs space-y-5">
+          <div>
+            <h3 className="text-lg font-black text-slate-900">
+              Teacher–Student–Parent Assignments (Admin)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Assign each student to one teacher. Transferring a student automatically updates every linked parent.
+            </p>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider">
+                  <th className="pb-2.5 pr-3">Student</th>
+                  <th className="pb-2.5 pr-3">Class</th>
+                  <th className="pb-2.5 pr-3">Section</th>
+                  <th className="pb-2.5 pr-3">Linked Parents</th>
+                  <th className="pb-2.5 pr-3">Assigned Teacher</th>
+                  <th className="pb-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {assignmentsData.students.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-slate-400">
+                      No students registered yet.
+                    </td>
+                  </tr>
+                ) : (
+                  assignmentsData.students.map((stu) => {
+                    const activeTeachers = assignmentsData.teachers.filter((t) => t.status === 'ACTIVE');
+                    const selectedTeacherId = teacherDraftMap[stu.id] ?? stu.assignedTeacherId ?? '';
+                    const draftSection = sectionDraftMap[stu.id] ?? stu.section ?? '';
+                    const parentCount = (stu.linkedParentIds || []).length;
+                    const changed =
+                      selectedTeacherId !== (stu.assignedTeacherId || '') ||
+                      draftSection !== (stu.section || '');
+                    const isTransfer = Boolean(
+                      stu.assignedTeacherId &&
+                        selectedTeacherId &&
+                        stu.assignedTeacherId !== selectedTeacherId
+                    );
+                    return (
+                      <tr key={stu.id}>
+                        <td className="py-3 pr-3">
+                          <p className="font-bold text-slate-900">{stu.name}</p>
+                          <p className="text-[11px] text-slate-500">{stu.email}</p>
+                        </td>
+                        <td className="py-3 pr-3 whitespace-nowrap font-semibold text-slate-700">
+                          {stu.grade || 'Class 5'}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <input
+                            type="text"
+                            maxLength={12}
+                            value={draftSection}
+                            onChange={(e) =>
+                              setSectionDraftMap((prev) => ({ ...prev, [stu.id]: e.target.value }))
+                            }
+                            placeholder="e.g. A"
+                            className="w-16 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold"
+                          />
+                        </td>
+                        <td className="py-3 pr-3 text-slate-600 font-semibold whitespace-nowrap">
+                          {parentCount} parent{parentCount === 1 ? '' : 's'}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <select
+                            value={selectedTeacherId}
+                            onChange={(e) =>
+                              setTeacherDraftMap((prev) => ({ ...prev, [stu.id]: e.target.value }))
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold max-w-[220px]"
+                          >
+                            <option value="">Unassigned</option>
+                            {activeTeachers.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={!selectedTeacherId || !changed || assigningStudentId === stu.id}
+                            onClick={() => void handleAssignOrTransfer(stu)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            {assigningStudentId === stu.id
+                              ? 'Saving...'
+                              : isTransfer
+                              ? 'Transfer'
+                              : 'Save'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {assignmentsData.parentLinks.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 space-y-2.5">
+              <h4 className="text-xs font-black uppercase tracking-wider text-slate-500">
+                Active Parent → Student → Teacher Links ({assignmentsData.parentLinks.length})
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {assignmentsData.parentLinks.map((lnk) => (
+                  <div
+                    key={lnk.id}
+                    className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 truncate">
+                        {lnk.parentName} → {lnk.studentName}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {lnk.grade || 'Class 5'}
+                        {lnk.section ? ` - ${lnk.section}` : ''} • Teacher:{' '}
+                        <strong className="text-indigo-700">
+                          {lnk.teacherName || 'Unassigned'}
+                        </strong>
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* All Registered Accounts */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4">

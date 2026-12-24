@@ -1,13 +1,15 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Student, StudentSkill, SubjectType } from '../types';
 import { getSkillsForSubject } from '../data/skillsData';
 import { soundService } from '../services/soundService';
 import { puzzleStreakService } from '../services/puzzleStreakService';
+import { authService, AuthUser } from '../services/authService';
 import { MyRankCard } from '../components/MyRankCard';
 import { StudentCheersPanel } from '../components/StudentCheersPanel';
 
 interface HomeViewProps {
   student: Student;
+  authUser?: AuthUser | null;
   onNavigateTab: (tab: 'HOME' | 'LEARN' | 'PRACTICE' | 'PUZZLES' | 'JOURNEY' | 'PROFILE') => void;
   onStartSkillLesson: (skillId: string) => void;
   onStartQuickPractice: () => void;
@@ -16,10 +18,36 @@ interface HomeViewProps {
 
 export const HomeView: React.FC<HomeViewProps> = ({
   student,
+  authUser,
   onNavigateTab,
   onStartSkillLesson,
   onStartQuickPractice,
 }) => {
+  const [teacherInfo, setTeacherInfo] = useState<{ name: string; section?: string } | null>(() =>
+    authUser?.assignedTeacherName
+      ? { name: authUser.assignedTeacherName, section: authUser.section }
+      : null
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    authService
+      .getStudentMyTeacher()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.teacherName) {
+          setTeacherInfo({ name: res.teacherName, section: res.section || undefined });
+        } else if (res.section) {
+          setTeacherInfo((prev) => (prev ? { ...prev, section: res.section || undefined } : null));
+        }
+      })
+      .catch(() => {
+        // Keep initial authUser value if available
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.id, authUser?.assignedTeacherName, authUser?.section]);
   const currentSubject = student.activeSubject || 'MATH';
   const subjectSkills = getSkillsForSubject(currentSubject);
 
@@ -55,6 +83,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
             Hi, {student.name}! 👋
           </h1>
           <p className="text-slate-600 font-semibold text-base mt-1">{encouragement}</p>
+          <p className="inline-flex items-center gap-1.5 mt-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-bold">
+            <span className="material-symbols-outlined text-sm">school</span>
+            <span>
+              {teacherInfo?.name
+                ? `Class Teacher: ${teacherInfo.name}${teacherInfo.section ? ` • Section ${teacherInfo.section}` : ''}`
+                : 'Teacher assignment pending'}
+            </span>
+          </p>
         </div>
 
         <div className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-50 border border-amber-200 self-start sm:self-auto shadow-xs">

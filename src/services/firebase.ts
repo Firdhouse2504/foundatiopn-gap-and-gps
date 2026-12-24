@@ -5,6 +5,12 @@ import {
   signInWithPopup,
   signOut,
   onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  updateProfile,
+  reload,
   User,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
@@ -80,6 +86,43 @@ export function onFirebaseAuthChange(callback: (user: User | null) => void): () 
 export async function signInWithFirebaseGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export async function registerWithFirebaseEmail(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<User> {
+  const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  if (displayName && displayName.trim().length >= 2) {
+    await updateProfile(result.user, { displayName: displayName.trim().slice(0, 80) }).catch(() => {});
+  }
+  await sendEmailVerification(result.user);
+  return result.user;
+}
+
+export async function signInWithFirebaseEmail(email: string, password: string): Promise<User> {
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return result.user;
+}
+
+export async function resendFirebaseVerification(user?: User | null): Promise<void> {
+  const target = user || auth.currentUser;
+  if (!target) {
+    throw new Error('Please sign in first to resend your verification email.');
+  }
+  await sendEmailVerification(target);
+}
+
+export async function reloadFirebaseUser(user?: User | null): Promise<User | null> {
+  const target = user || auth.currentUser;
+  if (!target) return null;
+  await reload(target);
+  return auth.currentUser || target;
+}
+
+export async function sendFirebasePasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function signOutFirebase(): Promise<void> {

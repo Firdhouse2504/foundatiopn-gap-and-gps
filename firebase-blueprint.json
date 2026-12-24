@@ -2,7 +2,7 @@
   "entities": {
     "StudentProfile": {
       "title": "StudentProfile",
-      "description": "Tracks a student's overall learning state, study time, lesson completion, quiz metrics, and daily streak.",
+      "description": "Tracks a student's overall learning state, study time, lesson completion, quiz metrics, daily streak, and admin-assigned teacher UID.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -16,6 +16,22 @@
           "description": "Application student record identifier",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "description": "Assigned teacher Firebase Auth UID (admin-managed only; immutable by student/parent)",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "teacherName": {
+          "type": "string",
+          "description": "Assigned teacher display name (admin-managed only)",
+          "maxLength": 100
+        },
+        "section": {
+          "type": "string",
+          "description": "Class section identifier (e.g. A, B, C)",
+          "maxLength": 12
         },
         "name": {
           "type": "string",
@@ -117,6 +133,12 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_-]+$"
         },
+        "teacherUid": {
+          "type": "string",
+          "description": "Assigned teacher Firebase Auth UID matching teacherAssignments/{ownerId}",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
         "studentId": {
           "type": "string",
           "maxLength": 128,
@@ -191,6 +213,12 @@
           "type": "string",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "description": "Assigned teacher Firebase Auth UID matching teacherAssignments/{ownerId}",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
         },
         "studentId": {
           "type": "string",
@@ -269,6 +297,10 @@
           "type": "string",
           "maxLength": 100
         },
+        "isAdmin": {
+          "type": "boolean",
+          "description": "Authorized school administrator allowed to assign/transfer students between teachers"
+        },
         "addedBy": {
           "type": "string",
           "maxLength": 128,
@@ -280,24 +312,417 @@
         }
       },
       "required": ["uid", "displayName", "addedBy", "createdAt"]
+    },
+    "TeacherAssignment": {
+      "title": "TeacherAssignment",
+      "description": "Canonical 1-to-1 mapping of a Student UID to a single assigned Teacher UID. Document ID is studentUid. Admin-only writes.",
+      "type": "object",
+      "properties": {
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "teacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["Class 3", "Class 4", "Class 5"]
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "assignedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "assignedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "studentUid",
+        "teacherUid",
+        "studentName",
+        "teacherName",
+        "grade",
+        "assignedBy",
+        "assignedAt",
+        "updatedAt"
+      ]
+    },
+    "ParentStudentLink": {
+      "title": "ParentStudentLink",
+      "description": "Verified relationship linking a Parent UID to a Student UID and automatically mirroring the student's assigned Teacher UID. Deterministic ID: {parentUid}_{studentUid}.",
+      "type": "object",
+      "properties": {
+        "parentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "parentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "teacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["Class 3", "Class 4", "Class 5"]
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "linkedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "parentUid",
+        "studentUid",
+        "teacherUid",
+        "parentName",
+        "studentName",
+        "teacherName",
+        "grade",
+        "linkedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account record linked 1:1 to Firebase Auth UID. Never stores passwords or access tokens.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "role": {
+          "type": "string",
+          "enum": ["STUDENT", "PARENT", "TEACHER"]
+        },
+        "assignedTeacherUid": {
+          "type": "string",
+          "description": "For students: their single assigned teacher Firebase Auth UID (admin-managed only)",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "assignedTeacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google.com", "password"]
+        },
+        "loginStatus": {
+          "type": "string",
+          "enum": ["Online", "Offline"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "PENDING", "REJECTED"]
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the user's email address has been verified via Firebase Authentication"
+        },
+        "registrationStatus": {
+          "type": "string",
+          "enum": ["INVITED", "PENDING_VERIFICATION", "ACTIVE", "REVOKED"],
+          "description": "Lifecycle state of teacher-controlled invitation & email verification"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "role",
+        "authProvider",
+        "loginStatus",
+        "accountStatus",
+        "createdAt",
+        "lastLoginAt",
+        "updatedAt"
+      ]
+    },
+    "LoginLog": {
+      "title": "LoginLog",
+      "description": "Append-only device and login activity log visible only to the assigned Class Teacher or authorized admin. Never stores passwords, tokens, or sensitive identifiers.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "description": "Assigned teacher Firebase Auth UID for teacher-scoped monitoring",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["STUDENT", "PARENT", "TEACHER"]
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["mobile", "tablet", "desktop"]
+        },
+        "browser": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "loginStatus": {
+          "type": "string",
+          "enum": ["Successful"]
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google.com", "password"]
+        },
+        "loginDate": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "loginTime": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "role",
+        "deviceType",
+        "browser",
+        "loginStatus",
+        "authProvider",
+        "loginDate",
+        "loginTime",
+        "createdAt"
+      ]
+    },
+    "RegistrationInvite": {
+      "title": "RegistrationInvite",
+      "description": "Teacher-controlled single-use registration invitation metadata. Never stores passwords, hashes of passwords, or plaintext secret codes.",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "codeHash": {
+          "type": "string",
+          "description": "SHA-256 hash of the registration code (never plaintext)",
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["STUDENT", "PARENT"]
+        },
+        "teacherUid": {
+          "type": "string",
+          "description": "Owning teacher Firebase Auth UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["Class 3", "Class 4", "Class 5"]
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "intendedName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "intendedEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "linkedStudentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["UNUSED", "PENDING_VERIFICATION", "ACTIVE", "EXPIRED", "REVOKED"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "claimedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteId",
+        "codeHash",
+        "role",
+        "teacherUid",
+        "teacherName",
+        "studentName",
+        "grade",
+        "intendedName",
+        "status",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/students/{studentUid}": {
       "schema": { "$ref": "#/entities/StudentProfile" },
-      "description": "Per-student progress summary, study time, lessons completed, quiz stats, and daily streak (document ID is Firebase Auth UID)."
+      "description": "Per-student progress summary, study time, lessons completed, quiz stats, daily streak, and admin-assigned teacher UID."
     },
     "/studyActivities/{activityId}": {
       "schema": { "$ref": "#/entities/StudyActivity" },
-      "description": "Immutable log of student study events, lesson completions, puzzle solves, and study session time increments."
+      "description": "Immutable log of student study events scoped to owner, linked parent, assigned teacher, or admin."
     },
     "/quizAttempts/{attemptId}": {
       "schema": { "$ref": "#/entities/QuizAttempt" },
-      "description": "Immutable log of student quiz, practice, diagnostic, reassessment, and puzzle attempts."
+      "description": "Immutable log of student quiz and practice attempts scoped to owner, linked parent, assigned teacher, or admin."
     },
     "/teachers/{teacherUid}": {
       "schema": { "$ref": "#/entities/AuthorizedTeacher" },
-      "description": "Authorized Class Teacher UIDs permitted to monitor classroom Firestore collections."
+      "description": "Authorized Class Teacher UIDs and admin flags."
+    },
+    "/teacherAssignments/{studentUid}": {
+      "schema": { "$ref": "#/entities/TeacherAssignment" },
+      "description": "Canonical 1-to-1 student-to-teacher mapping keyed by studentUid (admin-only writes)."
+    },
+    "/parentStudentLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/ParentStudentLink" },
+      "description": "Verified parent-student-teacher relationship keyed deterministically by {parentUid}_{studentUid}."
+    },
+    "/users/{userUid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Authenticated user account metadata linked 1:1 to Firebase Auth UID (no passwords or tokens)."
+    },
+    "/loginLogs/{logId}": {
+      "schema": { "$ref": "#/entities/LoginLog" },
+      "description": "Immutable login and device activity logs scoped to assigned teacher or admin."
+    },
+    "/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/RegistrationInvite" },
+      "description": "Teacher-controlled single-use registration invitation metadata scoped strictly to owning teacher or admin (never public, no plaintext codes)."
     }
   }
 }

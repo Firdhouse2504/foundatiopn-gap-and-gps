@@ -6,13 +6,21 @@ export type SheetSyncStatus = 'PENDING' | 'SYNCED' | 'FAILED';
 export type SessionStatus = 'ACTIVE' | 'OFFLINE' | 'INTERRUPTED' | 'ENDED';
 export type SessionEndReason = 'LOGOUT' | 'DISCONNECTED' | 'REPLACED';
 
+export type LoginDeviceType = 'mobile' | 'tablet' | 'desktop';
+
 export interface StudentLoginRecord {
   id: string;
   sessionId?: string;
   studentId: string;
+  firebaseUid?: string;
+  teacherUid?: string;
+  role?: 'STUDENT' | 'PARENT' | 'TEACHER';
   studentName: string;
   grade: string;
   email: string;
+  deviceType?: LoginDeviceType;
+  browser?: string;
+  authProvider?: 'password' | 'google.com';
   loginDate: string; // YYYY-MM-DD
   loginTime: string; // HH:MM:SS
   timestamp: string; // Full ISO timestamp (login time)
@@ -363,12 +371,24 @@ class LoginActivityStore {
   public recordSuccessfulStudentLogin(params: {
     sessionId?: string;
     studentId: string;
+    firebaseUid?: string;
+    teacherUid?: string;
+    role?: 'STUDENT' | 'PARENT' | 'TEACHER';
     studentName: string;
     grade?: string;
     email: string;
+    deviceType?: LoginDeviceType;
+    browser?: string;
+    authProvider?: 'password' | 'google.com';
   }): { record: StudentLoginRecord; isDuplicate: boolean } {
     const now = new Date();
     const nowMs = now.getTime();
+    const safeDevice: LoginDeviceType =
+      params.deviceType === 'mobile' || params.deviceType === 'tablet' ? params.deviceType : 'desktop';
+    const safeBrowser = String(params.browser || 'Browser').replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || 'Browser';
+    const safeRole =
+      params.role === 'PARENT' || params.role === 'TEACHER' ? params.role : 'STUDENT';
+    const safeProvider = params.authProvider === 'google.com' ? 'google.com' : 'password';
 
     const recentMatch = this.records.find(
       (r) =>
@@ -380,6 +400,16 @@ class LoginActivityStore {
       if (params.sessionId && !recentMatch.sessionId) {
         recentMatch.sessionId = params.sessionId;
       }
+      if (params.firebaseUid && !recentMatch.firebaseUid) {
+        recentMatch.firebaseUid = params.firebaseUid;
+      }
+      if (params.teacherUid && !recentMatch.teacherUid) {
+        recentMatch.teacherUid = params.teacherUid;
+      }
+      recentMatch.deviceType = safeDevice;
+      recentMatch.browser = safeBrowser;
+      recentMatch.authProvider = safeProvider;
+      recentMatch.role = recentMatch.role || safeRole;
       recentMatch.lastActiveAt = now.toISOString();
       recentMatch.sessionStatus = 'ACTIVE';
       this.persistRecords();
@@ -392,9 +422,20 @@ class LoginActivityStore {
       id: `login-${nowMs}-${crypto.randomBytes(4).toString('hex')}`,
       sessionId: params.sessionId || `sess-${nowMs}-${crypto.randomBytes(4).toString('hex')}`,
       studentId: String(params.studentId).slice(0, 120),
-      studentName: String(params.studentName || 'Student').trim().slice(0, 100),
-      grade: String(params.grade || 'Class 5').trim().slice(0, 32),
+      firebaseUid: params.firebaseUid ? String(params.firebaseUid).slice(0, 128) : undefined,
+      teacherUid: params.teacherUid ? String(params.teacherUid).slice(0, 128) : undefined,
+      role: safeRole,
+      studentName: String(params.studentName || 'User').trim().slice(0, 100),
+      grade:
+        safeRole === 'STUDENT'
+          ? String(params.grade || 'Class 5').trim().slice(0, 32)
+          : safeRole === 'PARENT'
+          ? 'Parent'
+          : 'Teacher',
       email: String(params.email || '').trim().toLowerCase().slice(0, 160),
+      deviceType: safeDevice,
+      browser: safeBrowser,
+      authProvider: safeProvider,
       loginDate,
       loginTime,
       timestamp: iso,
@@ -402,7 +443,7 @@ class LoginActivityStore {
       sessionStatus: 'ACTIVE',
       durationSeconds: 0,
       status: 'Successful',
-      sheetSyncStatus: 'PENDING',
+      sheetSyncStatus: safeRole === 'STUDENT' ? 'PENDING' : 'SYNCED',
     };
 
     // Store latest first
@@ -538,18 +579,23 @@ class LoginActivityStore {
     search?: string;
     date?: string;
     limit?: number;
+    allowedUserIds?: Set<string>;
   }): {
     records: StudentLoginRecord[];
     stats: { total: number; synced: number; pending: number; failed: number };
   } {
+    const scopedBase = filters?.allowedUserIds
+      ? this.records.filter((r) => filters.allowedUserIds!.has(r.studentId))
+      : this.records;
+
     const stats = {
-      total: this.records.length,
-      synced: this.records.filter((r) => r.sheetSyncStatus === 'SYNCED').length,
-      pending: this.records.filter((r) => r.sheetSyncStatus === 'PENDING').length,
-      failed: this.records.filter((r) => r.sheetSyncStatus === 'FAILED').length,
+      total: scopedBase.length,
+      synced: scopedBase.filter((r) => r.sheetSyncStatus === 'SYNCED').length,
+      pending: scopedBase.filter((r) => r.sheetSyncStatus === 'PENDING').length,
+      failed: scopedBase.filter((r) => r.sheetSyncStatus === 'FAILED').length,
     };
 
-    let filtered = this.records;
+    let filtered = scopedBase;
 
     if (filters?.date && /^\d{4}-\d{2}-\d{2}$/.test(filters.date)) {
       filtered = filtered.filter((r) => r.loginDate === filters.date);
@@ -574,9 +620,9 @@ class LoginActivityStore {
   }
 
   public getUnsyncedRecords(): StudentLoginRecord[] {
-    // Reverse so oldest unsynced logins are appended chronologically
+    // Reverse so oldest unsynced student logins are appended chronologically
     return this.records
-      .filter((r) => r.sheetSyncStatus !== 'SYNCED')
+      .filter((r) => (!r.role || r.role === 'STUDENT') && r.sheetSyncStatus !== 'SYNCED')
       .slice()
       .reverse();
   }

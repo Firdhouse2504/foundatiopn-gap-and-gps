@@ -5,19 +5,85 @@ import path from 'path';
 export type AccountRole = 'STUDENT' | 'PARENT' | 'TEACHER';
 export type AccountStatus = 'ACTIVE' | 'PENDING' | 'REJECTED';
 
+export interface ParentChildTeacherMapping {
+  studentId: string;
+  studentUid?: string;
+  studentName: string;
+  grade: string;
+  section?: string;
+  teacherId?: string;
+  teacherUid?: string;
+  teacherName?: string;
+  updatedAt: string;
+}
+
+export interface TeacherStudentAssignment {
+  studentId: string; // Unique key: 1 student -> 1 teacher
+  studentUid?: string;
+  studentName: string;
+  grade: string;
+  section?: string;
+  teacherId: string;
+  teacherUid?: string;
+  teacherName: string;
+  assignedBy: string;
+  assignedByEmail: string;
+  assignedAt: string;
+  transferredFromTeacherId?: string;
+  transferredFromTeacherName?: string;
+  updatedAt: string;
+}
+
+export interface ParentStudentLinkRecord {
+  id: string; // Deterministic key: `${parentId}_${studentId}` (zero duplicates)
+  parentId: string;
+  parentUid?: string;
+  parentName: string;
+  parentEmail: string;
+  studentId: string;
+  studentUid?: string;
+  studentName: string;
+  grade: string;
+  section?: string;
+  teacherId?: string;
+  teacherUid?: string;
+  teacherName?: string;
+  linkedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StoredUser {
   id: string;
+  firebaseUid?: string;
+  username?: string;
   name: string;
   email: string;
+  photoURL?: string;
+  authProvider?: 'password' | 'google.com';
+  emailVerified?: boolean;
+  registrationStatus?: 'INVITED' | 'PENDING_VERIFICATION' | 'ACTIVE' | 'REVOKED';
+  inviteId?: string;
   passwordHash: string;
   salt: string;
   role: AccountRole;
   status: AccountStatus;
+  isAdmin?: boolean;
   grade?: 'Class 3' | 'Class 4' | 'Class 5';
+  section?: string;
   language?: 'English' | 'Hindi';
+  assignedTeacherId?: string;
+  assignedTeacherUid?: string;
+  assignedTeacherName?: string;
+  assignedTeacherAssignedAt?: string;
+  assignedTeacherAssignedBy?: string;
   linkedStudentIds: string[];
+  linkedParentIds?: string[];
+  linkedTeacherIds?: string[];
+  childTeacherMappings?: ParentChildTeacherMapping[];
   createdAt: string;
   updatedAt: string;
+  lastLoginAt?: string;
   approvedBy?: string;
   approvedAt?: string;
   rejectionReason?: string;
@@ -25,15 +91,33 @@ export interface StoredUser {
 
 export interface SafeUser {
   id: string;
+  firebaseUid?: string;
+  username?: string;
   name: string;
   email: string;
+  photoURL?: string;
+  authProvider?: 'password' | 'google.com';
+  emailVerified?: boolean;
+  registrationStatus?: 'INVITED' | 'PENDING_VERIFICATION' | 'ACTIVE' | 'REVOKED';
+  inviteId?: string;
   role: AccountRole;
   status: AccountStatus;
+  isAdmin?: boolean;
   grade?: 'Class 3' | 'Class 4' | 'Class 5';
+  section?: string;
   language?: 'English' | 'Hindi';
+  assignedTeacherId?: string;
+  assignedTeacherUid?: string;
+  assignedTeacherName?: string;
+  assignedTeacherAssignedAt?: string;
+  assignedTeacherAssignedBy?: string;
   linkedStudentIds: string[];
+  linkedParentIds?: string[];
+  linkedTeacherIds?: string[];
+  childTeacherMappings?: ParentChildTeacherMapping[];
   createdAt: string;
   updatedAt: string;
+  lastLoginAt?: string;
   approvedBy?: string;
   approvedAt?: string;
   rejectionReason?: string;
@@ -60,6 +144,8 @@ export interface ParentLinkRequest {
   matchedStudentId?: string;
   matchedStudentName?: string;
   matchedStudentGrade?: string;
+  matchedStudentTeacherId?: string;
+  matchedStudentTeacherName?: string;
   status: LinkRequestStatus;
   createdAt: string;
   reviewedAt?: string;
@@ -71,6 +157,8 @@ interface AuthDatabaseSchema {
   users: StoredUser[];
   sessions: StoredSession[];
   linkRequests: ParentLinkRequest[];
+  teacherAssignments: TeacherStudentAssignment[];
+  parentStudentLinks: ParentStudentLinkRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -86,19 +174,35 @@ function ensureDataDir() {
 function loadDb(): AuthDatabaseSchema {
   ensureDataDir();
   if (!fs.existsSync(DB_FILE)) {
-    return { version: 1, users: [], sessions: [], linkRequests: [] };
+    return {
+      version: 2,
+      users: [],
+      sessions: [],
+      linkRequests: [],
+      teacherAssignments: [],
+      parentStudentLinks: [],
+    };
   }
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
     return {
-      version: 1,
+      version: 2,
       users: Array.isArray(parsed.users) ? parsed.users : [],
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       linkRequests: Array.isArray(parsed.linkRequests) ? parsed.linkRequests : [],
+      teacherAssignments: Array.isArray(parsed.teacherAssignments) ? parsed.teacherAssignments : [],
+      parentStudentLinks: Array.isArray(parsed.parentStudentLinks) ? parsed.parentStudentLinks : [],
     };
   } catch {
-    return { version: 1, users: [], sessions: [], linkRequests: [] };
+    return {
+      version: 2,
+      users: [],
+      sessions: [],
+      linkRequests: [],
+      teacherAssignments: [],
+      parentStudentLinks: [],
+    };
   }
 }
 
@@ -113,8 +217,47 @@ export function normalizeEmail(email: string): string {
   return String(email || '').trim().toLowerCase();
 }
 
+export function normalizeUsername(username: string): string {
+  return String(username || '').trim().toLowerCase();
+}
+
+export function isValidUsername(username: string): boolean {
+  return /^[a-z0-9._-]{3,30}$/.test(normalizeUsername(username));
+}
+
 export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(email));
+}
+
+export function sanitizeSection(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9\s-]/g, '')
+    .trim()
+    .toUpperCase()
+    .slice(0, 12);
+  return cleaned || undefined;
+}
+
+const DEFAULT_ADMIN_EMAILS = ['firdhouse.j0406@gmail.com'];
+
+function getConfiguredAdminEmails(): Set<string> {
+  const envRaw = String(process.env.ADMIN_EMAILS || '');
+  const list = [
+    ...DEFAULT_ADMIN_EMAILS,
+    ...envRaw
+      .split(',')
+      .map((s) => normalizeEmail(s))
+      .filter(Boolean),
+  ];
+  return new Set(list);
+}
+
+export function isAdminUser(user: StoredUser | SafeUser | null | undefined): boolean {
+  if (!user || user.role !== 'TEACHER' || user.status !== 'ACTIVE') return false;
+  if (user.isAdmin === true) return true;
+  if (user.approvedBy === 'INITIAL_BOOTSTRAP') return true;
+  return getConfiguredAdminEmails().has(normalizeEmail(user.email));
 }
 
 export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
@@ -124,6 +267,7 @@ export function hashPassword(password: string, salt?: string): { hash: string; s
 }
 
 export function verifyPassword(password: string, salt: string, storedHash: string): boolean {
+  if (!password || !salt || !storedHash) return false;
   try {
     const computed = crypto.scryptSync(password, salt, 64);
     const expected = Buffer.from(storedHash, 'hex');
@@ -147,7 +291,10 @@ export function hashSessionToken(token: string): string {
 
 export function toSafeUser(user: StoredUser): SafeUser {
   const { passwordHash: _ph, salt: _s, ...safe } = user;
-  return safe;
+  return {
+    ...safe,
+    isAdmin: isAdminUser(user) ? true : Boolean(user.isAdmin),
+  };
 }
 
 class AuthStore {
@@ -156,6 +303,183 @@ class AuthStore {
   constructor() {
     this.db = loadDb();
     this.pruneExpiredSessions();
+    this.reconcileRelationships();
+  }
+
+  /**
+   * Non-destructively reconcile derived parent/student/teacher indexes so legacy
+   * records stay intact while enforcing 1 student -> 1 teacher and zero duplicates.
+   */
+  private reconcileRelationships() {
+    let dirty = false;
+    const now = new Date().toISOString();
+
+    // Ensure every user has linkedStudentIds array
+    for (const u of this.db.users) {
+      if (!Array.isArray(u.linkedStudentIds)) {
+        u.linkedStudentIds = [];
+        dirty = true;
+      }
+      if (u.role === 'STUDENT' && !Array.isArray(u.linkedParentIds)) {
+        u.linkedParentIds = [];
+        dirty = true;
+      }
+    }
+
+    // Deduplicate teacherAssignments keyed by studentId
+    const assignmentByStudent = new Map<string, TeacherStudentAssignment>();
+    for (const a of this.db.teacherAssignments) {
+      if (a && a.studentId && a.teacherId) {
+        assignmentByStudent.set(a.studentId, a);
+      }
+    }
+
+    // Sync student fields from canonical assignments (and vice-versa if student has assignedTeacherId)
+    for (const stu of this.db.users) {
+      if (stu.role !== 'STUDENT') continue;
+      const existingAssignment = assignmentByStudent.get(stu.id);
+      if (existingAssignment) {
+        const teacher = this.getUserById(existingAssignment.teacherId);
+        if (teacher && teacher.role === 'TEACHER') {
+          if (
+            stu.assignedTeacherId !== teacher.id ||
+            stu.assignedTeacherUid !== teacher.firebaseUid ||
+            stu.assignedTeacherName !== teacher.name
+          ) {
+            stu.assignedTeacherId = teacher.id;
+            stu.assignedTeacherUid = teacher.firebaseUid;
+            stu.assignedTeacherName = teacher.name;
+            dirty = true;
+          }
+          existingAssignment.studentUid = stu.firebaseUid;
+          existingAssignment.studentName = stu.name;
+          existingAssignment.grade = stu.grade || 'Class 5';
+          existingAssignment.section = stu.section || existingAssignment.section;
+          existingAssignment.teacherUid = teacher.firebaseUid;
+          existingAssignment.teacherName = teacher.name;
+        }
+      } else if (stu.assignedTeacherId) {
+        const teacher = this.getUserById(stu.assignedTeacherId);
+        if (teacher && teacher.role === 'TEACHER') {
+          assignmentByStudent.set(stu.id, {
+            studentId: stu.id,
+            studentUid: stu.firebaseUid,
+            studentName: stu.name,
+            grade: stu.grade || 'Class 5',
+            section: stu.section,
+            teacherId: teacher.id,
+            teacherUid: teacher.firebaseUid,
+            teacherName: teacher.name,
+            assignedBy: stu.assignedTeacherAssignedBy || teacher.id,
+            assignedByEmail: teacher.email,
+            assignedAt: stu.assignedTeacherAssignedAt || now,
+            updatedAt: now,
+          });
+          dirty = true;
+        }
+      }
+    }
+    this.db.teacherAssignments = Array.from(assignmentByStudent.values());
+
+    // Rebuild deterministic parentStudentLinks & parent/student reverse indexes
+    const linkById = new Map<string, ParentStudentLinkRecord>();
+    for (const existingLink of this.db.parentStudentLinks) {
+      if (existingLink && existingLink.parentId && existingLink.studentId) {
+        linkById.set(`${existingLink.parentId}_${existingLink.studentId}`, existingLink);
+      }
+    }
+
+    const parentIdsByStudent = new Map<string, Set<string>>();
+    for (const parent of this.db.users) {
+      if (parent.role !== 'PARENT') continue;
+      // Deduplicate parent.linkedStudentIds
+      const uniqueStuIds = Array.from(new Set(parent.linkedStudentIds));
+      if (uniqueStuIds.length !== parent.linkedStudentIds.length) {
+        parent.linkedStudentIds = uniqueStuIds;
+        dirty = true;
+      }
+
+      const mappings: ParentChildTeacherMapping[] = [];
+      const teacherIdSet = new Set<string>();
+      if (parent.assignedTeacherId) {
+        const directTeacher = this.getUserById(parent.assignedTeacherId);
+        if (directTeacher && directTeacher.role === 'TEACHER') {
+          teacherIdSet.add(directTeacher.id);
+        }
+      }
+
+      for (const stuId of uniqueStuIds) {
+        const stu = this.getUserById(stuId);
+        if (!stu || stu.role !== 'STUDENT') continue;
+
+        let pSet = parentIdsByStudent.get(stu.id);
+        if (!pSet) {
+          pSet = new Set<string>();
+          parentIdsByStudent.set(stu.id, pSet);
+        }
+        pSet.add(parent.id);
+
+        const teacher = stu.assignedTeacherId ? this.getUserById(stu.assignedTeacherId) : undefined;
+        if (teacher && teacher.role === 'TEACHER') {
+          teacherIdSet.add(teacher.id);
+        }
+
+        const linkId = `${parent.id}_${stu.id}`;
+        const prevLink = linkById.get(linkId);
+        linkById.set(linkId, {
+          id: linkId,
+          parentId: parent.id,
+          parentUid: parent.firebaseUid,
+          parentName: parent.name,
+          parentEmail: parent.email,
+          studentId: stu.id,
+          studentUid: stu.firebaseUid,
+          studentName: stu.name,
+          grade: stu.grade || 'Class 5',
+          section: stu.section,
+          teacherId: teacher?.id,
+          teacherUid: teacher?.firebaseUid,
+          teacherName: teacher?.name,
+          linkedBy: prevLink?.linkedBy || 'MIGRATION',
+          createdAt: prevLink?.createdAt || now,
+          updatedAt: prevLink?.updatedAt || now,
+        });
+
+        mappings.push({
+          studentId: stu.id,
+          studentUid: stu.firebaseUid,
+          studentName: stu.name,
+          grade: stu.grade || 'Class 5',
+          section: stu.section,
+          teacherId: teacher?.id,
+          teacherUid: teacher?.firebaseUid,
+          teacherName: teacher?.name,
+          updatedAt: now,
+        });
+      }
+
+      const nextTeacherIds = Array.from(teacherIdSet);
+      if (JSON.stringify(parent.linkedTeacherIds || []) !== JSON.stringify(nextTeacherIds)) {
+        parent.linkedTeacherIds = nextTeacherIds;
+        dirty = true;
+      }
+      parent.childTeacherMappings = mappings;
+    }
+
+    for (const stu of this.db.users) {
+      if (stu.role !== 'STUDENT') continue;
+      const nextParents = Array.from(parentIdsByStudent.get(stu.id) || []);
+      if (JSON.stringify(stu.linkedParentIds || []) !== JSON.stringify(nextParents)) {
+        stu.linkedParentIds = nextParents;
+        dirty = true;
+      }
+    }
+
+    this.db.parentStudentLinks = Array.from(linkById.values());
+
+    if (dirty) {
+      this.persist();
+    }
   }
 
   private persist() {
@@ -186,6 +510,250 @@ class AuthStore {
     return this.db.users.find((u) => u.email === normalized);
   }
 
+  public getUserByUsername(username: string): StoredUser | undefined {
+    const normalized = normalizeUsername(username);
+    if (!normalized) return undefined;
+    return this.db.users.find((u) => u.username && normalizeUsername(u.username) === normalized);
+  }
+
+  public getUserByIdentifier(identifier: string): StoredUser | undefined {
+    const trimmed = String(identifier || '').trim();
+    if (!trimmed) return undefined;
+    if (trimmed.includes('@')) {
+      return this.getUserByEmail(trimmed);
+    }
+    const byUsername = this.getUserByUsername(trimmed);
+    if (byUsername) return byUsername;
+    // Fallback: match email local part ONLY if it uniquely identifies one user
+    const lower = trimmed.toLowerCase();
+    const matches = this.db.users.filter((u) => u.email.split('@')[0] === lower);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  public getUserByFirebaseUid(firebaseUid: string): StoredUser | undefined {
+    if (!firebaseUid) return undefined;
+    return this.db.users.find((u) => u.firebaseUid === firebaseUid);
+  }
+
+  public touchLastLogin(userId: string): SafeUser | null {
+    const user = this.getUserById(userId);
+    if (!user) return null;
+    const now = new Date().toISOString();
+    user.lastLoginAt = now;
+    user.updatedAt = now;
+    this.persist();
+    return toSafeUser(user);
+  }
+
+  public linkOrCreateGoogleUser(params: {
+    firebaseUid: string;
+    name: string;
+    email: string;
+    photoURL?: string;
+    role: AccountRole;
+    status: AccountStatus;
+    grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    language?: 'English' | 'Hindi';
+    approvedBy?: string;
+  }): { user?: SafeUser; isNew: boolean; error?: string; statusCode?: number } {
+    const email = normalizeEmail(params.email);
+    if (!isValidEmail(email)) {
+      return { isNew: false, error: 'Invalid Google account email address.', statusCode: 400 };
+    }
+
+    const now = new Date().toISOString();
+
+    // Prevent duplicates: look up by Firebase UID first, then verified email
+    const existing = this.getUserByFirebaseUid(params.firebaseUid) || this.getUserByEmail(email);
+    if (existing) {
+      // Never modify an existing user's role or status during Google Sign-In
+      existing.firebaseUid = params.firebaseUid;
+      existing.emailVerified = true;
+      if (existing.registrationStatus === 'PENDING_VERIFICATION') {
+        existing.registrationStatus = 'ACTIVE';
+      }
+      if (params.photoURL) {
+        existing.photoURL = params.photoURL;
+      }
+      if (!existing.authProvider) {
+        existing.authProvider = existing.passwordHash ? 'password' : 'google.com';
+      }
+      existing.lastLoginAt = now;
+      existing.updatedAt = now;
+      this.reconcileRelationships();
+      this.persist();
+      return { user: toSafeUser(existing), isNew: false };
+    }
+
+    const prefix = params.role.toLowerCase();
+    const user: StoredUser = {
+      id: `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      firebaseUid: params.firebaseUid,
+      name: (params.name || email.split('@')[0] || 'Learner').trim().slice(0, 80),
+      email,
+      photoURL: params.photoURL || undefined,
+      authProvider: 'google.com',
+      emailVerified: true,
+      registrationStatus: 'ACTIVE',
+      passwordHash: '',
+      salt: '',
+      role: params.role,
+      status: params.status,
+      grade: params.role === 'STUDENT' ? params.grade || 'Class 5' : undefined,
+      language: params.language || 'English',
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+      lastLoginAt: now,
+      approvedBy: params.approvedBy,
+      approvedAt: params.status === 'ACTIVE' && params.approvedBy ? now : undefined,
+    };
+
+    this.db.users.push(user);
+    this.persist();
+    return { user: toSafeUser(user), isNew: true };
+  }
+
+  public linkOrCreateFirebaseEmailUser(params: {
+    firebaseUid: string;
+    username?: string;
+    name: string;
+    email: string;
+    emailVerified: boolean;
+    role: AccountRole;
+    status: AccountStatus;
+    grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+    language?: 'English' | 'Hindi';
+    assignedTeacherId?: string;
+    inviteId?: string;
+    approvedBy?: string;
+  }): { user?: SafeUser; isNew: boolean; error?: string; statusCode?: number } {
+    const email = normalizeEmail(params.email);
+    if (!isValidEmail(email)) {
+      return { isNew: false, error: 'Please enter a valid email address.', statusCode: 400 };
+    }
+    const cleanedUsername = params.username ? normalizeUsername(params.username) : '';
+    if (cleanedUsername && !isValidUsername(cleanedUsername)) {
+      return {
+        isNew: false,
+        error: 'Username must be 3–30 characters using letters, numbers, dots, hyphens, or underscores.',
+        statusCode: 400,
+      };
+    }
+
+    const now = new Date().toISOString();
+    const existing = this.getUserByFirebaseUid(params.firebaseUid) || this.getUserByEmail(email);
+
+    if (existing) {
+      // Never allow hijacking an existing account with a different UID
+      if (existing.firebaseUid && existing.firebaseUid !== params.firebaseUid) {
+        return {
+          isNew: false,
+          error: 'An account with this email already exists with a different sign-in method.',
+          statusCode: 409,
+        };
+      }
+      if (cleanedUsername && !existing.username) {
+        const conflict = this.getUserByUsername(cleanedUsername);
+        if (conflict && conflict.id !== existing.id) {
+          return { isNew: false, error: 'This username is already taken.', statusCode: 409 };
+        }
+        existing.username = cleanedUsername;
+      }
+      existing.firebaseUid = params.firebaseUid;
+      existing.emailVerified = params.emailVerified || existing.emailVerified === true;
+      if (params.inviteId && !existing.inviteId) {
+        existing.inviteId = params.inviteId;
+      }
+      if (params.emailVerified) {
+        if (existing.registrationStatus === 'PENDING_VERIFICATION' || existing.registrationStatus === 'INVITED') {
+          existing.registrationStatus = 'ACTIVE';
+        }
+        existing.lastLoginAt = now;
+      } else if (!existing.registrationStatus) {
+        existing.registrationStatus = 'PENDING_VERIFICATION';
+      }
+      if (!existing.authProvider) {
+        existing.authProvider = 'password';
+      }
+      existing.updatedAt = now;
+      this.reconcileRelationships();
+      this.persist();
+      return { user: toSafeUser(existing), isNew: false };
+    }
+
+    if (cleanedUsername && this.getUserByUsername(cleanedUsername)) {
+      return { isNew: false, error: 'This username is already taken. Please choose another one.', statusCode: 409 };
+    }
+
+    const assignedTeacher =
+      (params.role === 'STUDENT' || params.role === 'PARENT') && params.assignedTeacherId
+        ? this.getUserById(params.assignedTeacherId)
+        : undefined;
+    const validTeacher =
+      assignedTeacher && assignedTeacher.role === 'TEACHER' && assignedTeacher.status === 'ACTIVE'
+        ? assignedTeacher
+        : undefined;
+    const cleanedSection =
+      params.role === 'STUDENT' || params.role === 'PARENT' ? sanitizeSection(params.section) : undefined;
+
+    const prefix = params.role.toLowerCase();
+    const user: StoredUser = {
+      id: `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      firebaseUid: params.firebaseUid,
+      username: cleanedUsername || undefined,
+      name: (params.name || email.split('@')[0] || 'Learner').trim().slice(0, 80),
+      email,
+      authProvider: 'password',
+      emailVerified: params.emailVerified,
+      registrationStatus: params.emailVerified ? 'ACTIVE' : 'PENDING_VERIFICATION',
+      inviteId: params.inviteId,
+      passwordHash: '', // NEVER store passwords or password hashes for Firebase Auth accounts
+      salt: '',
+      role: params.role,
+      status: params.status,
+      grade: params.role === 'STUDENT' ? params.grade || 'Class 5' : undefined,
+      section: cleanedSection,
+      language: params.language || 'English',
+      assignedTeacherId: validTeacher?.id,
+      assignedTeacherUid: validTeacher?.firebaseUid,
+      assignedTeacherName: validTeacher?.name,
+      assignedTeacherAssignedAt: validTeacher ? now : undefined,
+      assignedTeacherAssignedBy: validTeacher ? params.approvedBy || validTeacher.email : undefined,
+      linkedStudentIds: [],
+      linkedParentIds: params.role === 'STUDENT' ? [] : undefined,
+      linkedTeacherIds: params.role === 'PARENT' ? [] : undefined,
+      childTeacherMappings: params.role === 'PARENT' ? [] : undefined,
+      createdAt: now,
+      updatedAt: now,
+      lastLoginAt: params.emailVerified ? now : undefined,
+      approvedBy: params.approvedBy,
+      approvedAt: params.status === 'ACTIVE' && params.approvedBy ? now : undefined,
+    };
+
+    this.db.users.push(user);
+    if (validTeacher && user.role === 'STUDENT') {
+      this.db.teacherAssignments.push({
+        studentId: user.id,
+        studentUid: user.firebaseUid,
+        studentName: user.name,
+        grade: user.grade || 'Class 5',
+        section: user.section,
+        teacherId: validTeacher.id,
+        teacherUid: validTeacher.firebaseUid,
+        teacherName: validTeacher.name,
+        assignedBy: validTeacher.id,
+        assignedByEmail: params.approvedBy || validTeacher.email,
+        assignedAt: now,
+        updatedAt: now,
+      });
+    }
+    this.reconcileRelationships();
+    this.persist();
+    return { user: toSafeUser(user), isNew: true };
+  }
+
   public listUsers(): SafeUser[] {
     return this.db.users.map(toSafeUser);
   }
@@ -198,20 +766,201 @@ class AuthStore {
     return this.db.users.filter((u) => u.role === 'STUDENT').map(toSafeUser);
   }
 
+  public listTeachers(): SafeUser[] {
+    return this.db.users.filter((u) => u.role === 'TEACHER').map(toSafeUser);
+  }
+
+  public listParents(): SafeUser[] {
+    return this.db.users.filter((u) => u.role === 'PARENT').map(toSafeUser);
+  }
+
+  public getTeacherForStudent(studentId: string): SafeUser | null {
+    const stu = this.getUserById(studentId);
+    if (!stu || stu.role !== 'STUDENT' || !stu.assignedTeacherId) return null;
+    const teacher = this.getUserById(stu.assignedTeacherId);
+    if (!teacher || teacher.role !== 'TEACHER') return null;
+    return toSafeUser(teacher);
+  }
+
+  public getAssignedStudentIdsForTeacher(teacherId: string): string[] {
+    return this.db.users
+      .filter((u) => u.role === 'STUDENT' && u.assignedTeacherId === teacherId)
+      .map((u) => u.id);
+  }
+
+  public getAssignedStudentsForTeacher(teacherId: string): SafeUser[] {
+    return this.db.users
+      .filter((u) => u.role === 'STUDENT' && u.assignedTeacherId === teacherId)
+      .map(toSafeUser);
+  }
+
+  public getParentsForStudent(studentId: string): SafeUser[] {
+    return this.db.users
+      .filter((u) => u.role === 'PARENT' && u.linkedStudentIds.includes(studentId))
+      .map(toSafeUser);
+  }
+
+  public getTeacherAssignments(): TeacherStudentAssignment[] {
+    return this.db.teacherAssignments.slice();
+  }
+
+  public getParentStudentLinks(): ParentStudentLinkRecord[] {
+    return this.db.parentStudentLinks.slice();
+  }
+
+  public isAdmin(userId: string): boolean {
+    return isAdminUser(this.getUserById(userId));
+  }
+
+  /**
+   * Assign or transfer a student to a single Class Teacher.
+   * Enforces: 1 student -> 1 teacher, and automatically cascades the teacher
+   * reference to every parent linked to this student.
+   */
+  public assignOrTransferStudent(params: {
+    studentId: string;
+    teacherId: string;
+    section?: string;
+    actorId: string;
+    actorEmail: string;
+    isTransfer?: boolean;
+  }): {
+    student?: SafeUser;
+    teacher?: SafeUser;
+    assignment?: TeacherStudentAssignment;
+    updatedParents?: SafeUser[];
+    error?: string;
+    statusCode?: number;
+  } {
+    const student = this.getUserById(params.studentId);
+    if (!student || student.role !== 'STUDENT') {
+      return { error: 'Student account not found.', statusCode: 404 };
+    }
+
+    const teacher = this.getUserById(params.teacherId);
+    if (!teacher || teacher.role !== 'TEACHER' || teacher.status !== 'ACTIVE') {
+      return { error: 'Target teacher must be an active Class Teacher account.', statusCode: 404 };
+    }
+
+    const previousTeacherId = student.assignedTeacherId;
+    const previousTeacherName = student.assignedTeacherName;
+
+    if (previousTeacherId && previousTeacherId !== teacher.id && !params.isTransfer) {
+      return {
+        error:
+          'This student is already assigned to another teacher. Use transfer to move them.',
+        statusCode: 409,
+      };
+    }
+
+    const now = new Date().toISOString();
+    const cleanedSection = sanitizeSection(params.section);
+
+    student.assignedTeacherId = teacher.id;
+    student.assignedTeacherUid = teacher.firebaseUid;
+    student.assignedTeacherName = teacher.name;
+    student.assignedTeacherAssignedAt = now;
+    student.assignedTeacherAssignedBy = params.actorEmail;
+    if (cleanedSection !== undefined) {
+      student.section = cleanedSection;
+    }
+    student.updatedAt = now;
+
+    // Upsert unique canonical assignment keyed by studentId
+    const existingIdx = this.db.teacherAssignments.findIndex((a) => a.studentId === student.id);
+    const assignment: TeacherStudentAssignment = {
+      studentId: student.id,
+      studentUid: student.firebaseUid,
+      studentName: student.name,
+      grade: student.grade || 'Class 5',
+      section: student.section,
+      teacherId: teacher.id,
+      teacherUid: teacher.firebaseUid,
+      teacherName: teacher.name,
+      assignedBy: params.actorId,
+      assignedByEmail: params.actorEmail,
+      assignedAt:
+        existingIdx >= 0 ? this.db.teacherAssignments[existingIdx].assignedAt : now,
+      transferredFromTeacherId:
+        previousTeacherId && previousTeacherId !== teacher.id
+          ? previousTeacherId
+          : existingIdx >= 0
+          ? this.db.teacherAssignments[existingIdx].transferredFromTeacherId
+          : undefined,
+      transferredFromTeacherName:
+        previousTeacherId && previousTeacherId !== teacher.id
+          ? previousTeacherName
+          : existingIdx >= 0
+          ? this.db.teacherAssignments[existingIdx].transferredFromTeacherName
+          : undefined,
+      updatedAt: now,
+    };
+
+    if (existingIdx >= 0) {
+      this.db.teacherAssignments[existingIdx] = assignment;
+    } else {
+      this.db.teacherAssignments.push(assignment);
+    }
+
+    // Automatically cascade teacher update to ALL linked parents & link requests
+    for (const req of this.db.linkRequests) {
+      if (req.matchedStudentId === student.id) {
+        req.matchedStudentTeacherId = teacher.id;
+        req.matchedStudentTeacherName = teacher.name;
+      }
+    }
+
+    for (const link of this.db.parentStudentLinks) {
+      if (link.studentId === student.id) {
+        link.teacherId = teacher.id;
+        link.teacherUid = teacher.firebaseUid;
+        link.teacherName = teacher.name;
+        link.grade = student.grade || 'Class 5';
+        link.section = student.section;
+        link.updatedAt = now;
+      }
+    }
+
+    this.reconcileRelationships();
+    this.persist();
+
+    const updatedParents = this.getParentsForStudent(student.id);
+    return {
+      student: toSafeUser(student),
+      teacher: toSafeUser(teacher),
+      assignment,
+      updatedParents,
+    };
+  }
+
   public createUser(params: {
     name: string;
     email: string;
+    username?: string;
     password: string;
     role: AccountRole;
     status: AccountStatus;
+    isAdmin?: boolean;
     grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
     language?: 'English' | 'Hindi';
+    assignedTeacherId?: string;
     linkedStudentIds?: string[];
     approvedBy?: string;
   }): { user?: SafeUser; error?: string; statusCode?: number } {
     const email = normalizeEmail(params.email);
     if (!isValidEmail(email)) {
       return { error: 'Please enter a valid email address.', statusCode: 400 };
+    }
+    const cleanedUsername = params.username ? normalizeUsername(params.username) : '';
+    if (cleanedUsername && !isValidUsername(cleanedUsername)) {
+      return {
+        error: 'Username must be 3–30 characters using letters, numbers, dots, hyphens, or underscores.',
+        statusCode: 400,
+      };
+    }
+    if (cleanedUsername && this.getUserByUsername(cleanedUsername)) {
+      return { error: 'This username is already taken. Please choose another one.', statusCode: 409 };
     }
     if (!params.name || params.name.trim().length < 2) {
       return { error: 'Please enter your full name (at least 2 characters).', statusCode: 400 };
@@ -227,17 +976,39 @@ class AuthStore {
     const now = new Date().toISOString();
     const prefix = params.role.toLowerCase();
 
+    const assignedTeacher =
+      (params.role === 'STUDENT' || params.role === 'PARENT') && params.assignedTeacherId
+        ? this.getUserById(params.assignedTeacherId)
+        : undefined;
+    const validTeacher =
+      assignedTeacher && assignedTeacher.role === 'TEACHER' && assignedTeacher.status === 'ACTIVE'
+        ? assignedTeacher
+        : undefined;
+    const cleanedSection =
+      params.role === 'STUDENT' || params.role === 'PARENT' ? sanitizeSection(params.section) : undefined;
+
     const user: StoredUser = {
       id: `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      username: cleanedUsername || undefined,
       name: params.name.trim().slice(0, 80),
       email,
       passwordHash: hash,
       salt,
       role: params.role,
       status: params.status,
+      isAdmin: params.role === 'TEACHER' && params.isAdmin ? true : undefined,
       grade: params.role === 'STUDENT' ? params.grade || 'Class 5' : undefined,
+      section: cleanedSection,
       language: params.language || 'English',
+      assignedTeacherId: validTeacher?.id,
+      assignedTeacherUid: validTeacher?.firebaseUid,
+      assignedTeacherName: validTeacher?.name,
+      assignedTeacherAssignedAt: validTeacher ? now : undefined,
+      assignedTeacherAssignedBy: validTeacher ? params.approvedBy || validTeacher.email : undefined,
       linkedStudentIds: Array.isArray(params.linkedStudentIds) ? params.linkedStudentIds : [],
+      linkedParentIds: params.role === 'STUDENT' ? [] : undefined,
+      linkedTeacherIds: params.role === 'PARENT' ? [] : undefined,
+      childTeacherMappings: params.role === 'PARENT' ? [] : undefined,
       createdAt: now,
       updatedAt: now,
       approvedBy: params.approvedBy,
@@ -245,6 +1016,23 @@ class AuthStore {
     };
 
     this.db.users.push(user);
+    if (validTeacher && user.role === 'STUDENT') {
+      this.db.teacherAssignments.push({
+        studentId: user.id,
+        studentUid: user.firebaseUid,
+        studentName: user.name,
+        grade: user.grade || 'Class 5',
+        section: user.section,
+        teacherId: validTeacher.id,
+        teacherUid: validTeacher.firebaseUid,
+        teacherName: validTeacher.name,
+        assignedBy: validTeacher.id,
+        assignedByEmail: params.approvedBy || validTeacher.email,
+        assignedAt: now,
+        updatedAt: now,
+      });
+    }
+    this.reconcileRelationships();
     this.persist();
     return { user: toSafeUser(user) };
   }
@@ -292,13 +1080,20 @@ class AuthStore {
       user.name = updates.name.trim().slice(0, 80);
     }
     user.updatedAt = new Date().toISOString();
+    this.reconcileRelationships();
     this.persist();
     return toSafeUser(user);
   }
 
-  public linkParentToStudent(parentId: string, studentEmailOrId: string): {
+  public linkParentToStudent(
+    parentId: string,
+    studentEmailOrId: string,
+    actorEmail = 'ADMIN'
+  ): {
     parent?: SafeUser;
     student?: SafeUser;
+    link?: ParentStudentLinkRecord;
+    alreadyLinked?: boolean;
     error?: string;
   } {
     const parent = this.getUserById(parentId);
@@ -317,20 +1112,68 @@ class AuthStore {
       return { error: 'No registered student found with that email or ID.' };
     }
 
+    const now = new Date().toISOString();
+    const linkId = `${parent.id}_${student.id}`;
+    const alreadyLinked =
+      parent.linkedStudentIds.includes(student.id) &&
+      this.db.parentStudentLinks.some((l) => l.id === linkId);
+
     if (!parent.linkedStudentIds.includes(student.id)) {
       parent.linkedStudentIds.push(student.id);
-      parent.updatedAt = new Date().toISOString();
-      this.persist();
+      parent.updatedAt = now;
     }
 
-    return { parent: toSafeUser(parent), student: toSafeUser(student) };
+    const teacher = student.assignedTeacherId
+      ? this.getUserById(student.assignedTeacherId)
+      : undefined;
+    const validTeacher = teacher && teacher.role === 'TEACHER' ? teacher : undefined;
+
+    const existingLinkIdx = this.db.parentStudentLinks.findIndex((l) => l.id === linkId);
+    const link: ParentStudentLinkRecord = {
+      id: linkId,
+      parentId: parent.id,
+      parentUid: parent.firebaseUid,
+      parentName: parent.name,
+      parentEmail: parent.email,
+      studentId: student.id,
+      studentUid: student.firebaseUid,
+      studentName: student.name,
+      grade: student.grade || 'Class 5',
+      section: student.section,
+      teacherId: validTeacher?.id,
+      teacherUid: validTeacher?.firebaseUid,
+      teacherName: validTeacher?.name,
+      linkedBy: existingLinkIdx >= 0 ? this.db.parentStudentLinks[existingLinkIdx].linkedBy : actorEmail,
+      createdAt: existingLinkIdx >= 0 ? this.db.parentStudentLinks[existingLinkIdx].createdAt : now,
+      updatedAt: now,
+    };
+
+    if (existingLinkIdx >= 0) {
+      this.db.parentStudentLinks[existingLinkIdx] = link;
+    } else {
+      this.db.parentStudentLinks.push(link);
+    }
+
+    this.reconcileRelationships();
+    this.persist();
+
+    return {
+      parent: toSafeUser(parent),
+      student: toSafeUser(student),
+      link,
+      alreadyLinked,
+    };
   }
 
   public unlinkParentFromStudent(parentId: string, studentId: string): SafeUser | null {
     const parent = this.getUserById(parentId);
     if (!parent || parent.role !== 'PARENT') return null;
     parent.linkedStudentIds = parent.linkedStudentIds.filter((id) => id !== studentId);
+    this.db.parentStudentLinks = this.db.parentStudentLinks.filter(
+      (l) => !(l.parentId === parentId && l.studentId === studentId)
+    );
     parent.updatedAt = new Date().toISOString();
+    this.reconcileRelationships();
     this.persist();
     return toSafeUser(parent);
   }
@@ -363,11 +1206,14 @@ class AuthStore {
     }
 
     // Match internally so Teachers can verify cleanly (NEVER returned to Parent before approval)
-    const matchedStudent = this.db.users.find(
-      (u) =>
-        u.role === 'STUDENT' &&
-        (u.id === cleanIdentifier || u.email === normalized)
-    );
+    const matchedStudent =
+      this.getUserByIdentifier(cleanIdentifier)?.role === 'STUDENT'
+        ? this.getUserByIdentifier(cleanIdentifier)
+        : this.db.users.find(
+            (u) =>
+              u.role === 'STUDENT' &&
+              (u.id === cleanIdentifier || u.email === normalized)
+          );
 
     const req: ParentLinkRequest = {
       id: `link-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
@@ -378,6 +1224,8 @@ class AuthStore {
       matchedStudentId: matchedStudent?.id,
       matchedStudentName: matchedStudent?.name,
       matchedStudentGrade: matchedStudent?.grade,
+      matchedStudentTeacherId: matchedStudent?.assignedTeacherId,
+      matchedStudentTeacherName: matchedStudent?.assignedTeacherName,
       status: 'PENDING',
       createdAt: new Date().toISOString(),
     };
@@ -419,7 +1267,7 @@ class AuthStore {
     if (req.status !== 'PENDING') return { error: 'This request has already been reviewed.' };
 
     const identifier = req.matchedStudentId || req.requestedStudentIdentifier;
-    const linkResult = this.linkParentToStudent(req.parentId, identifier);
+    const linkResult = this.linkParentToStudent(req.parentId, identifier, teacherEmail);
     if (linkResult.error || !linkResult.parent || !linkResult.student) {
       return {
         error: linkResult.error || 'Could not find a matching student account to link.',
@@ -430,6 +1278,8 @@ class AuthStore {
     req.matchedStudentId = linkResult.student.id;
     req.matchedStudentName = linkResult.student.name;
     req.matchedStudentGrade = linkResult.student.grade;
+    req.matchedStudentTeacherId = linkResult.student.assignedTeacherId;
+    req.matchedStudentTeacherName = linkResult.student.assignedTeacherName;
     req.reviewedAt = new Date().toISOString();
     req.reviewedBy = teacherEmail;
     this.persist();
@@ -450,6 +1300,121 @@ class AuthStore {
     req.reviewedBy = teacherEmail;
     this.persist();
     return { request: req };
+  }
+
+  public assignTeacherToParent(
+    parentId: string,
+    teacherId: string,
+    section?: string,
+    actorLabel?: string
+  ): SafeUser | null {
+    const parent = this.getUserById(parentId);
+    const teacher = this.getUserById(teacherId);
+    if (!parent || parent.role !== 'PARENT' || !teacher || teacher.role !== 'TEACHER') {
+      return null;
+    }
+    const now = new Date().toISOString();
+    parent.assignedTeacherId = teacher.id;
+    parent.assignedTeacherUid = teacher.firebaseUid;
+    parent.assignedTeacherName = teacher.name;
+    if (section) parent.section = sanitizeSection(section);
+    parent.assignedTeacherAssignedAt = parent.assignedTeacherAssignedAt || now;
+    parent.assignedTeacherAssignedBy = actorLabel || teacher.name;
+    parent.updatedAt = now;
+    this.reconcileRelationships();
+    this.persist();
+    return toSafeUser(parent);
+  }
+
+  public tryLinkParentWithChildByIdentifier(params: {
+    parentId: string;
+    childIdentifier: string;
+    expectedTeacherId: string;
+    teacherName: string;
+  }): {
+    linked: boolean;
+    pending: boolean;
+    student?: SafeUser;
+    error?: string;
+    statusCode?: number;
+  } {
+    const clean = String(params.childIdentifier || '').trim();
+    if (!clean) {
+      return { linked: false, pending: false };
+    }
+    const candidate =
+      this.getUserByIdentifier(clean) ||
+      this.db.users.find((u) => u.role === 'STUDENT' && u.id === clean);
+
+    if (candidate && candidate.role === 'STUDENT') {
+      if (candidate.assignedTeacherId && candidate.assignedTeacherId !== params.expectedTeacherId) {
+        return {
+          linked: false,
+          pending: false,
+          statusCode: 403,
+          error: 'This child account belongs to a different teacher. Please check your child’s email or username.',
+        };
+      }
+      if (candidate.assignedTeacherId === params.expectedTeacherId) {
+        const linkedRes = this.linkParentToStudent(params.parentId, candidate.id, params.teacherName);
+        if (linkedRes.student) {
+          return { linked: true, pending: false, student: linkedRes.student };
+        }
+      }
+    }
+
+    // Child hasn't registered under this teacher yet — queue request so they auto-link upon joining with same code
+    this.createParentLinkRequest(params.parentId, clean);
+    return { linked: false, pending: true };
+  }
+
+  public autoFulfillPendingParentRequestsForStudent(
+    studentId: string,
+    teacherId: string,
+    teacherName: string
+  ): number {
+    const student = this.getUserById(studentId);
+    if (!student || student.role !== 'STUDENT') return 0;
+
+    const studentEmail = normalizeEmail(student.email);
+    const studentUsername = student.username ? normalizeUsername(student.username) : '';
+    let linkedCount = 0;
+
+    for (const req of this.db.linkRequests) {
+      if (req.status !== 'PENDING') continue;
+      const parent = this.getUserById(req.parentId);
+      if (!parent || parent.role !== 'PARENT') continue;
+      // Strict isolation: only auto-link parents already registered under the EXACT same teacher
+      if (parent.assignedTeacherId !== teacherId) continue;
+
+      const rawId = String(req.requestedStudentIdentifier || '').trim();
+      const normEmail = normalizeEmail(rawId);
+      const normUser = normalizeUsername(rawId);
+      const matches =
+        normEmail === studentEmail ||
+        (Boolean(studentUsername) && normUser === studentUsername) ||
+        rawId === student.id;
+
+      if (!matches) continue;
+
+      const linkRes = this.linkParentToStudent(parent.id, student.id, teacherName);
+      if (linkRes.student) {
+        req.status = 'APPROVED';
+        req.matchedStudentId = student.id;
+        req.matchedStudentName = student.name;
+        req.matchedStudentGrade = student.grade;
+        req.matchedStudentTeacherId = teacherId;
+        req.matchedStudentTeacherName = teacherName;
+        req.reviewedAt = new Date().toISOString();
+        req.reviewedBy = teacherName;
+        linkedCount++;
+      }
+    }
+
+    if (linkedCount > 0) {
+      this.persist();
+    }
+    return linkedCount;
   }
 
   public createSession(user: StoredUser): { token: string; sessionId: string; expiresAt: string } {

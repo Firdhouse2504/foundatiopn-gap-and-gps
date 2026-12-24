@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Student, StudentSkill } from '../types';
 import { soundService } from '../services/soundService';
 import { FirestoreSyncCard } from '../components/FirestoreSyncCard';
 import { puzzleStreakService } from '../services/puzzleStreakService';
+import { authService, AuthUser } from '../services/authService';
 
 interface ProfileViewProps {
   student: Student;
+  authUser?: AuthUser | null;
   onResetDemo: () => void;
   onLogout: () => void;
   onToggleLanguage: (lang: 'English' | 'Hindi') => void;
@@ -13,9 +15,29 @@ interface ProfileViewProps {
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   student,
+  authUser,
   onLogout,
   onToggleLanguage,
 }) => {
+  const [teacherName, setTeacherName] = useState<string>(authUser?.assignedTeacherName || '');
+  const [section, setSection] = useState<string>(authUser?.section || '');
+
+  useEffect(() => {
+    let cancelled = false;
+    authService
+      .getStudentMyTeacher()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.teacherName) setTeacherName(res.teacherName);
+        if (res.section) setSection(res.section);
+      })
+      .catch(() => {
+        // Keep initial authUser values
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.id, authUser?.assignedTeacherName, authUser?.section]);
   const masteredCount = (Object.values(student.skills || {}) as StudentSkill[]).filter(
     (s) => s.status === 'MASTERED'
   ).length;
@@ -63,10 +85,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </h1>
             <span className="px-3 py-0.5 bg-blue-600 text-white text-xs font-bold rounded-full">
               {student.grade}
+              {section ? ` - ${section}` : ''}
             </span>
           </div>
           <p className="text-sm text-slate-600 font-semibold">
             {student.creditPoints ?? 0} Points • {student.completedActivitiesCount ?? 0} Lessons Done • {masteredCount} Skills Mastered
+          </p>
+          <p className="inline-flex items-center gap-1.5 mt-1.5 px-3 py-1 rounded-full bg-white border border-indigo-200 text-indigo-800 text-xs font-bold">
+            <span className="material-symbols-outlined text-sm">school</span>
+            <span>
+              {teacherName ? `Class Teacher: ${teacherName}` : 'Teacher assignment pending'}
+            </span>
           </p>
         </div>
       </div>

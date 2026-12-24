@@ -9,6 +9,10 @@ interface MonitoredStudent {
   name: string;
   email: string;
   grade: string;
+  section?: string;
+  assignedTeacherName?: string;
+  parents?: Array<{ id: string; name: string; email: string }>;
+  classRank?: { rank: number; totalStudentsInClass: number; points: number } | null;
   sessionId: string | null;
   sessionStatus: SessionStatus;
   loginAt: string | null;
@@ -49,6 +53,12 @@ interface StudentDetailResponse {
     name: string;
     email: string;
     grade: string;
+    section?: string;
+    assignedTeacherName?: string;
+    parents?: Array<{ id: string; name: string; email: string }>;
+    classRank?: { rank: number; totalStudentsInClass: number; points: number } | null;
+    cheersSentCount?: number;
+    cheersSent?: Array<{ id: string; emoji: string; message: string; createdAt: string }>;
     sessionStatus: SessionStatus;
     lastActiveAt: string | null;
     lastConfirmedActivityAt: string | null;
@@ -437,6 +447,12 @@ export const TeacherActivityMonitoringPanel: React.FC = () => {
                         </td>
                         <td className="py-3 px-4 font-semibold text-slate-700 whitespace-nowrap">
                           {stu.grade}
+                          {stu.section ? ` - ${stu.section}` : ''}
+                          {stu.classRank && (
+                            <span className="block text-[10px] font-bold text-amber-700">
+                              Rank #{stu.classRank.rank}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="flex flex-col items-start gap-1">
@@ -517,9 +533,20 @@ export const TeacherActivityMonitoringPanel: React.FC = () => {
                       <h3 className="text-xl font-black">{selectedDetail.student.name}</h3>
                       <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 text-xs font-bold">
                         {selectedDetail.student.grade}
+                        {selectedDetail.student.section ? ` - ${selectedDetail.student.section}` : ''}
                       </span>
+                      {selectedDetail.student.classRank && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-100 text-xs font-bold">
+                          Rank #{selectedDetail.student.classRank.rank}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-300 font-mono">{selectedDetail.student.id}</p>
+                    {selectedDetail.student.parents && selectedDetail.student.parents.length > 0 && (
+                      <p className="text-xs text-emerald-200 font-semibold">
+                        Parent(s): {selectedDetail.student.parents.map((p) => p.name).join(', ')}
+                      </p>
+                    )}
                     <p className="text-xs text-amber-200 font-semibold pt-1">
                       Last confirmed activity:{' '}
                       {formatLocalDateTime(selectedDetail.student.lastConfirmedActivityAt)}
@@ -559,9 +586,9 @@ export const TeacherActivityMonitoringPanel: React.FC = () => {
                       </p>
                     </div>
                     <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
-                      <p className="text-[10px] font-bold uppercase text-slate-500">Points</p>
+                      <p className="text-[10px] font-bold uppercase text-slate-500">Points / Cheers</p>
                       <p className="text-sm font-black text-amber-800 mt-0.5">
-                        {selectedDetail.student.creditPoints} pts
+                        {selectedDetail.student.creditPoints} pts • {selectedDetail.student.cheersSentCount ?? 0} cheers
                       </p>
                     </div>
                   </div>

@@ -9,6 +9,9 @@ import {
   normalizeEmail,
   verifyPassword,
   safeEqualString,
+  isAdminUser,
+  sanitizeSection,
+  toSafeUser,
 } from './server/authStore';
 import {
   loginActivityStore,
@@ -19,8 +22,11 @@ import {
   isValidAppsScriptWebhookUrl,
   buildAppsScriptTemplate,
   sanitizeSheetCell,
+  LoginDeviceType,
 } from './server/loginActivityStore';
+import { verifyFirebaseIdToken } from './server/firebaseTokenVerifier';
 import { cheersStore, PREDEFINED_CHEERS } from './server/cheersStore';
+import { invitationStore, InviteRole } from './server/invitationStore';
 
 interface TelemetryEvent {
   id: string;
@@ -237,6 +243,32 @@ function requireRole(...allowedRoles: AccountRole[]) {
   };
 }
 
+function requireAdminTeacher(req: AuthedRequest, res: Response, next: NextFunction) {
+  requireRole('TEACHER')(req, res, () => {
+    if (!req.authUser || !isAdminUser(req.authUser)) {
+      return res.status(403).json({
+        error: 'Access denied. Only an authorized administrator can manage teacher assignments and transfers.',
+      });
+    }
+    next();
+  });
+}
+
+function canTeacherAccessStudent(teacher: SafeUser, studentId: string): boolean {
+  if (teacher.role !== 'TEACHER' || teacher.status !== 'ACTIVE') return false;
+  if (isAdminUser(teacher)) return true;
+  const student = authStore.getUserById(studentId);
+  if (!student || student.role !== 'STUDENT') return false;
+  return student.assignedTeacherId === teacher.id;
+}
+
+function getScopedStudentIdsForTeacher(teacher: SafeUser, includeAllForAdmin = false): Set<string> {
+  if (includeAllForAdmin && isAdminUser(teacher)) {
+    return new Set(authStore.listStudents().map((s) => s.id));
+  }
+  return new Set(authStore.getAssignedStudentIdsForTeacher(teacher.id));
+}
+
 function getDashboardRouteForRole(role: AccountRole): string {
   if (role === 'TEACHER') return '/teacher';
   if (role === 'PARENT') return '/parent';
@@ -334,49 +366,74 @@ async function startServer() {
 
     const role = requestedRole as AccountRole;
     const gradeRaw = req.body?.grade;
-    const grade =
+    let grade: 'Class 3' | 'Class 4' | 'Class 5' =
       gradeRaw === 'Class 3' || gradeRaw === 'Class 4' || gradeRaw === 'Class 5'
         ? gradeRaw
         : 'Class 5';
+    let section: string | undefined;
+    let assignedTeacherId: string | undefined;
+    let matchedClassCode: ReturnType<typeof invitationStore.getClassCodeForTeacher> = null;
     const language = req.body?.language === 'Hindi' ? 'Hindi' : 'English';
+    const providedCode = String(req.body?.inviteCode || '').trim();
+    const childIdentifier = String(req.body?.childIdentifier || req.body?.studentEmail || '').trim();
 
     // Determine account status strictly on the server (never trust client status flags!)
     let status: 'ACTIVE' | 'PENDING' = 'ACTIVE';
     let approvedBy: string | undefined;
 
     if (role === 'TEACHER') {
-      const envCode = process.env.TEACHER_INVITE_CODE;
-      const providedCode = String(req.body?.inviteCode || '').trim();
-      if (envCode && providedCode && safeEqualString(providedCode, envCode)) {
-        status = 'ACTIVE';
-        approvedBy = 'TEACHER_INVITE_CODE';
-      } else {
-        status = 'PENDING';
-      }
-    } else if (role === 'PARENT') {
+      // Teachers register normally without needing any invitation code
+      status = 'ACTIVE';
+      approvedBy = 'SELF_REGISTERED';
+    } else if (providedCode) {
       const envCode = process.env.PARENT_INVITE_CODE;
-      const providedCode = String(req.body?.inviteCode || '').trim();
-      if (envCode && providedCode && safeEqualString(providedCode, envCode)) {
+      if (role === 'PARENT' && envCode && safeEqualString(providedCode, envCode)) {
         status = 'ACTIVE';
         approvedBy = 'PARENT_INVITE_CODE';
       } else {
-        status = 'PENDING';
+        const check = invitationStore.validateCommonClassCode(providedCode, role);
+        if (!check.valid || !check.classCode) {
+          return res.status(check.statusCode || 400).json({ error: check.error || 'Invalid class registration code.' });
+        }
+        matchedClassCode = check.classCode;
+        assignedTeacherId = matchedClassCode.teacherId;
+        grade = matchedClassCode.grade;
+        section = matchedClassCode.section;
+        status = 'ACTIVE';
+        approvedBy = matchedClassCode.teacherName;
       }
+    } else if (role === 'STUDENT' || role === 'PARENT') {
+      return res.status(400).json({
+        error: 'Please enter the class registration code provided by your Class Teacher.',
+      });
     }
 
-    // Do NOT auto-link a Parent simply by knowing a student's email.
-    // Instead, queue a teacher-approved link request after account creation.
-    const requestedStudentEmail =
-      role === 'PARENT' && req.body?.studentEmail ? String(req.body.studentEmail).trim() : '';
+    // Reject cross-teacher child linking BEFORE creating the parent account
+    if (role === 'PARENT' && matchedClassCode && childIdentifier) {
+      const existingChild = authStore.getUserByIdentifier(childIdentifier);
+      if (
+        existingChild &&
+        existingChild.role === 'STUDENT' &&
+        existingChild.assignedTeacherId &&
+        existingChild.assignedTeacherId !== matchedClassCode.teacherId
+      ) {
+        return res.status(403).json({
+          error: 'This child account belongs to a different teacher. Please check your child’s email or username.',
+        });
+      }
+    }
 
     const result = authStore.createUser({
       name: req.body?.name,
       email: req.body?.email,
+      username: req.body?.username,
       password: req.body?.password,
       role,
       status,
       grade: role === 'STUDENT' ? grade : undefined,
+      section,
       language,
+      assignedTeacherId,
       linkedStudentIds: [],
       approvedBy,
     });
@@ -385,9 +442,25 @@ async function startServer() {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed.' });
     }
 
-    // Queue pending teacher-approved link request if Parent supplied a child email
-    if (role === 'PARENT' && requestedStudentEmail) {
-      authStore.createParentLinkRequest(result.user.id, requestedStudentEmail);
+    // Record common class code usage & auto-link student / parent / child
+    if (matchedClassCode) {
+      invitationStore.incrementClassCodeUsage(matchedClassCode.id);
+      if (role === 'STUDENT') {
+        authStore.autoFulfillPendingParentRequestsForStudent(
+          result.user.id,
+          matchedClassCode.teacherId,
+          matchedClassCode.teacherName
+        );
+      } else if (role === 'PARENT' && childIdentifier) {
+        authStore.tryLinkParentWithChildByIdentifier({
+          parentId: result.user.id,
+          childIdentifier,
+          expectedTeacherId: matchedClassCode.teacherId,
+          teacherName: matchedClassCode.teacherName,
+        });
+      }
+    } else if (role === 'PARENT' && childIdentifier) {
+      authStore.createParentLinkRequest(result.user.id, childIdentifier);
     }
 
     // Create initial StudentStateRecord for new students so backend tracks them cleanly
@@ -407,50 +480,99 @@ async function startServer() {
       persistAppData();
     }
 
-    if (status === 'PENDING') {
-      return res.status(202).json({
-        success: true,
-        pendingApproval: true,
-        user: result.user,
-        message:
-          role === 'TEACHER'
-            ? 'Your Class Teacher account request has been submitted. An authorized Class Teacher must approve it before you can log in.'
-            : 'Your Parent account request has been submitted. An authorized Class Teacher must approve it before you can log in.',
-      });
-    }
-
     const stored = authStore.getUserById(result.user.id)!;
     const session = authStore.createSession(stored);
     setSessionCookie(req, res, session.token);
 
+    const safeUser = toSafeUser(stored);
+
     return res.status(201).json({
       success: true,
       pendingApproval: false,
-      user: result.user,
-      redirectTo: getDashboardRouteForRole(result.user.role),
+      user: safeUser,
+      redirectTo: getDashboardRouteForRole(safeUser.role),
     });
   });
 
-  // Strict role-verified Login endpoint
-  app.post('/api/auth/login', (req: Request, res: Response) => {
+  // Strict role-verified Login endpoint supporting BOTH Email Address and Username
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
     if (!verifyCsrf(req)) {
       return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
     }
 
-    const email = normalizeEmail(req.body?.email || '');
+    const identifier = String(req.body?.identifier || req.body?.email || req.body?.username || '').trim();
     const password = String(req.body?.password || '');
     const expectedRoleRaw = req.body?.expectedRole
       ? String(req.body.expectedRole).toUpperCase()
       : null;
 
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required.' });
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'Email or username and password are required.' });
     }
 
-    const user = authStore.getUserByEmail(email);
-    if (!user || !verifyPassword(password, user.salt, user.passwordHash)) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
+    let user = authStore.getUserByIdentifier(identifier);
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid email, username, or password.' });
     }
+
+    let usedFirebaseAuth = false;
+    if (user.passwordHash && user.salt) {
+      if (!verifyPassword(password, user.salt, user.passwordHash)) {
+        return res.status(401).json({ error: 'Invalid email, username, or password.' });
+      }
+    } else if (user.firebaseUid) {
+      // Verify password securely against Firebase Auth Identity Toolkit (never stores passwords/hashes)
+      try {
+        const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+        const apiKey = String(JSON.parse(fs.readFileSync(cfgPath, 'utf-8'))?.apiKey || '').trim();
+        if (!apiKey) {
+          return res.status(401).json({ error: 'Invalid email, username, or password.' });
+        }
+        const fbRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: user.email, password, returnSecureToken: true }),
+          }
+        );
+        const fbData: any = await fbRes.json().catch(() => ({}));
+        if (!fbRes.ok || !fbData?.idToken) {
+          return res.status(401).json({ error: 'Invalid email, username, or password.' });
+        }
+        const verified = await verifyFirebaseIdToken(fbData.idToken, { allowUnverified: true });
+        if (!verified.emailVerified) {
+          return res.status(403).json({
+            emailVerificationRequired: true,
+            error: 'Please check your email to verify your account',
+          });
+        }
+        usedFirebaseAuth = true;
+        authStore.linkOrCreateFirebaseEmailUser({
+          firebaseUid: verified.uid,
+          name: user.name,
+          email: verified.email,
+          emailVerified: true,
+          role: user.role,
+          status: user.status,
+        });
+        const claimed = invitationStore.findByClaimedFirebaseUid(verified.uid);
+        if (claimed && claimed.status !== 'ACTIVE') {
+          invitationStore.activateInvite({
+            inviteId: claimed.id,
+            userId: user.id,
+            firebaseUid: verified.uid,
+            email: verified.email,
+          });
+        }
+        user = authStore.getUserById(user.id) || user;
+      } catch {
+        return res.status(401).json({ error: 'Invalid email, username, or password.' });
+      }
+    } else {
+      return res.status(401).json({ error: 'Please sign in with Google for this account.' });
+    }
+    void usedFirebaseAuth;
 
     // Strict role check BEFORE issuing a session
     if (
@@ -483,33 +605,584 @@ async function startServer() {
       authStore.revokeSessionToken(oldToken);
     }
 
+    const deviceTypeRaw = String(req.body?.deviceType || '').toLowerCase();
+    const deviceType: LoginDeviceType =
+      deviceTypeRaw === 'mobile' || deviceTypeRaw === 'tablet' ? deviceTypeRaw : 'desktop';
+    const browser = String(req.body?.browser || 'Browser').replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || 'Browser';
+
+    authStore.touchLastLogin(user.id);
     const session = authStore.createSession(user);
     setSessionCookie(req, res, session.token);
 
-    // Automatically record successful STUDENT logins only (never blocks or breaks login)
-    if (user.role === 'STUDENT') {
-      try {
-        const { record, isDuplicate } = loginActivityStore.recordSuccessfulStudentLogin({
-          sessionId: session.sessionId,
-          studentId: user.id,
-          studentName: user.name,
-          grade: user.grade || 'Class 5',
-          email: user.email,
-        });
-        if (!isDuplicate) {
-          void pushLoginRecordToWebhook(record);
-        }
-      } catch (err) {
-        console.error('Login activity tracking error:', err);
+    // Record login & device activity (Student logins also push automatically to Google Sheets)
+    try {
+      const { record, isDuplicate } = loginActivityStore.recordSuccessfulStudentLogin({
+        sessionId: session.sessionId,
+        studentId: user.id,
+        firebaseUid: user.firebaseUid,
+        teacherUid: user.assignedTeacherUid,
+        role: user.role,
+        studentName: user.name,
+        grade: user.grade || 'Class 5',
+        email: user.email,
+        deviceType,
+        browser,
+        authProvider: 'password',
+      });
+      if (user.role === 'STUDENT' && !isDuplicate) {
+        void pushLoginRecordToWebhook(record);
       }
+    } catch (err) {
+      console.error('Login activity tracking error:', err);
     }
 
-    const { passwordHash: _ph, salt: _s, ...safeUser } = user;
+    const freshUser = authStore.getUserById(user.id) || user;
+    const { passwordHash: _ph, salt: _s, ...safeUser } = freshUser;
     return res.json({
       success: true,
       user: safeUser,
       sessionId: session.sessionId,
       redirectTo: getDashboardRouteForRole(user.role),
+    });
+  });
+
+  // Google Sign-In / Sign-Up via verified Firebase Authentication ID token
+  app.post('/api/auth/google', async (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    if (!idToken) {
+      return res.status(400).json({ error: 'Missing Google sign-in token.' });
+    }
+
+    let verifiedToken;
+    try {
+      verifiedToken = await verifyFirebaseIdToken(idToken);
+    } catch (err: any) {
+      return res.status(401).json({
+        error: err?.message || 'Could not verify your Google account. Please try again.',
+      });
+    }
+
+    const requestedRoleRaw = String(req.body?.expectedRole || 'STUDENT').toUpperCase();
+    const requestedRole: AccountRole =
+      requestedRoleRaw === 'PARENT' || requestedRoleRaw === 'TEACHER'
+        ? (requestedRoleRaw as AccountRole)
+        : 'STUDENT';
+
+    const grade: 'Class 3' | 'Class 4' | 'Class 5' =
+      req.body?.grade === 'Class 3' || req.body?.grade === 'Class 4' || req.body?.grade === 'Class 5'
+        ? req.body.grade
+        : 'Class 5';
+    const language: 'English' | 'Hindi' = req.body?.language === 'Hindi' ? 'Hindi' : 'English';
+    const deviceTypeRaw = String(req.body?.deviceType || '').toLowerCase();
+    const deviceType: LoginDeviceType =
+      deviceTypeRaw === 'mobile' || deviceTypeRaw === 'tablet' ? deviceTypeRaw : 'desktop';
+    const browser = String(req.body?.browser || 'Browser').replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || 'Browser';
+
+    // Determine server-controlled status ONLY for brand-new accounts (never trust client status)
+    let newAccountStatus: 'ACTIVE' | 'PENDING' = 'ACTIVE';
+    let approvedBy: string | undefined;
+    if (requestedRole === 'TEACHER') {
+      // Teachers register normally via Google without requiring an invitation code
+      newAccountStatus = 'ACTIVE';
+      approvedBy = 'SELF_REGISTERED';
+    } else if (requestedRole === 'PARENT') {
+      const envCode = process.env.PARENT_INVITE_CODE;
+      const providedCode = String(req.body?.inviteCode || '').trim();
+      if (envCode && providedCode && safeEqualString(providedCode, envCode)) {
+        newAccountStatus = 'ACTIVE';
+        approvedBy = 'PARENT_INVITE_CODE';
+      } else {
+        newAccountStatus = 'PENDING';
+      }
+    }
+
+    // Reuse existing account by Firebase UID or verified email to prevent duplicates
+    const result = authStore.linkOrCreateGoogleUser({
+      firebaseUid: verifiedToken.uid,
+      name: verifiedToken.name,
+      email: verifiedToken.email,
+      photoURL: verifiedToken.photoURL,
+      role: requestedRole,
+      status: newAccountStatus,
+      grade: requestedRole === 'STUDENT' ? grade : undefined,
+      language,
+      approvedBy,
+    });
+
+    if (result.error || !result.user) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Google sign-in failed.' });
+    }
+
+    const userRecord = authStore.getUserById(result.user.id)!;
+
+    // If a new Student/Parent supplied a teacher's common class registration code during Google Sign-In, validate & link strictly
+    const googleInviteCode = String(req.body?.inviteCode || '').trim();
+    const googleChildIdentifier = String(req.body?.childIdentifier || req.body?.studentEmail || '').trim();
+    if (result.isNew && googleInviteCode && (userRecord.role === 'STUDENT' || userRecord.role === 'PARENT')) {
+      const check = invitationStore.validateCommonClassCode(googleInviteCode, userRecord.role);
+      if (check.valid && check.classCode) {
+        const cc = check.classCode;
+        invitationStore.incrementClassCodeUsage(cc.id);
+        if (userRecord.role === 'STUDENT') {
+          authStore.updateStudentPreferences(userRecord.id, { grade: cc.grade });
+          authStore.assignOrTransferStudent({
+            studentId: userRecord.id,
+            teacherId: cc.teacherId,
+            actorId: cc.teacherId,
+            actorEmail: cc.teacherName,
+            section: cc.section,
+          });
+          authStore.autoFulfillPendingParentRequestsForStudent(userRecord.id, cc.teacherId, cc.teacherName);
+        } else if (userRecord.role === 'PARENT') {
+          authStore.assignTeacherToParent(userRecord.id, cc.teacherId, cc.section, cc.teacherName);
+          authStore.updateUserStatus(userRecord.id, 'ACTIVE', cc.teacherName);
+          if (googleChildIdentifier) {
+            authStore.tryLinkParentWithChildByIdentifier({
+              parentId: userRecord.id,
+              childIdentifier: googleChildIdentifier,
+              expectedTeacherId: cc.teacherId,
+              teacherName: cc.teacherName,
+            });
+          }
+        }
+      }
+    }
+
+    const refreshedGoogleUser = authStore.getUserById(userRecord.id) || userRecord;
+
+    // Queue pending teacher-approved link request if new Parent supplied a child email without a common code link
+    const requestedStudentEmail =
+      result.isNew &&
+      refreshedGoogleUser.role === 'PARENT' &&
+      !refreshedGoogleUser.assignedTeacherId &&
+      refreshedGoogleUser.linkedStudentIds.length === 0 &&
+      googleChildIdentifier
+        ? googleChildIdentifier
+        : '';
+    if (requestedStudentEmail) {
+      authStore.createParentLinkRequest(refreshedGoogleUser.id, requestedStudentEmail);
+    }
+
+    // Create initial StudentStateRecord for brand-new Student accounts
+    if (result.isNew && refreshedGoogleUser.role === 'STUDENT' && !studentRecords[refreshedGoogleUser.id]) {
+      studentRecords[refreshedGoogleUser.id] = {
+        id: refreshedGoogleUser.id,
+        name: refreshedGoogleUser.name,
+        grade: refreshedGoogleUser.grade || 'Class 5',
+        language: refreshedGoogleUser.language || 'English',
+        activeSkillId: 'num-rec',
+        creditPoints: 0,
+        completedActivitiesCount: 0,
+        skills: {},
+        lastActive: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      persistAppData();
+    }
+
+    // Enforce account approval status strictly before issuing a session
+    if (refreshedGoogleUser.status === 'PENDING') {
+      return res.status(202).json({
+        success: true,
+        pendingApproval: true,
+        user: result.user,
+        message:
+          refreshedGoogleUser.role === 'TEACHER'
+            ? 'Your Class Teacher account request has been submitted via Google. An authorized Class Teacher must approve it before you can access the dashboard.'
+            : 'Your Parent account request has been submitted via Google. An authorized Class Teacher must approve it before you can access the dashboard.',
+      });
+    }
+    if (refreshedGoogleUser.status === 'REJECTED') {
+      return res.status(403).json({
+        error: 'Your account request was declined. Please contact your Class Teacher.',
+      });
+    }
+
+    // Clear any old session cookie on this browser before creating a fresh one
+    const oldToken = getSessionTokenFromReq(req);
+    if (oldToken) {
+      authStore.revokeSessionToken(oldToken);
+    }
+
+    const session = authStore.createSession(refreshedGoogleUser);
+    setSessionCookie(req, res, session.token);
+
+    // Record login & device activity (Student logins also push automatically to Google Sheets)
+    try {
+      const { record, isDuplicate } = loginActivityStore.recordSuccessfulStudentLogin({
+        sessionId: session.sessionId,
+        studentId: refreshedGoogleUser.id,
+        firebaseUid: verifiedToken.uid,
+        teacherUid: refreshedGoogleUser.assignedTeacherUid,
+        role: refreshedGoogleUser.role,
+        studentName: refreshedGoogleUser.name,
+        grade: refreshedGoogleUser.grade || 'Class 5',
+        email: refreshedGoogleUser.email,
+        deviceType,
+        browser,
+        authProvider: 'google.com',
+      });
+      if (refreshedGoogleUser.role === 'STUDENT' && !isDuplicate) {
+        void pushLoginRecordToWebhook(record);
+      }
+    } catch (err) {
+      console.error('Google login activity tracking error:', err);
+    }
+
+    const { passwordHash: _ph, salt: _s, ...safeUser } = refreshedGoogleUser;
+    return res.json({
+      success: true,
+      pendingApproval: false,
+      isNewAccount: result.isNew,
+      user: safeUser,
+      sessionId: session.sessionId,
+      redirectTo: getDashboardRouteForRole(refreshedGoogleUser.role),
+    });
+  });
+
+  // Simple in-memory sliding-window limiter for public invitation code checks
+  const inviteCheckBuckets = new Map<string, number[]>();
+  const allowInviteCheck = (ip: string): boolean => {
+    const now = Date.now();
+    const windowMs = 5 * 60 * 1000;
+    const recent = (inviteCheckBuckets.get(ip) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= 30) {
+      inviteCheckBuckets.set(ip, recent);
+      return false;
+    }
+    recent.push(now);
+    inviteCheckBuckets.set(ip, recent);
+    return true;
+  };
+
+  // Public registration invitation code validator (returns non-PII prefill metadata only)
+  app.post('/api/auth/invitations/validate', (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!allowInviteCheck(clientIp)) {
+      return res.status(429).json({
+        error: 'Too many code verification attempts. Please wait a few minutes and try again.',
+      });
+    }
+    const code = String(req.body?.code || '').trim();
+    const expectedRoleRaw = String(req.body?.expectedRole || '').toUpperCase();
+    const expectedRole: InviteRole | undefined =
+      expectedRoleRaw === 'STUDENT' || expectedRoleRaw === 'PARENT'
+        ? (expectedRoleRaw as InviteRole)
+        : undefined;
+
+    const result = invitationStore.validateCommonClassCode(code, expectedRole || 'STUDENT');
+    if (!result.valid) {
+      return res.status(result.statusCode || 400).json({ valid: false, error: result.error });
+    }
+    return res.json({ valid: true, invite: result.invite });
+  });
+
+  // Firebase Email/Password registration (enforces teacher-issued invitation code for Student & Parent)
+  app.post('/api/auth/firebase-register', async (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    if (!idToken) {
+      return res.status(400).json({ error: 'Missing Firebase authentication token.' });
+    }
+
+    let verifiedToken;
+    try {
+      verifiedToken = await verifyFirebaseIdToken(idToken, { allowUnverified: true });
+    } catch (err: any) {
+      return res.status(401).json({
+        error: err?.message || 'Could not verify your account token. Please try again.',
+      });
+    }
+
+    const requestedRoleRaw = String(req.body?.role || 'STUDENT').toUpperCase();
+    const requestedRole: AccountRole =
+      requestedRoleRaw === 'PARENT' || requestedRoleRaw === 'TEACHER'
+        ? (requestedRoleRaw as AccountRole)
+        : 'STUDENT';
+    const fullName = String(req.body?.name || verifiedToken.name || '').trim().slice(0, 80);
+    if (fullName.length < 2) {
+      return res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+    }
+    const language: 'English' | 'Hindi' = req.body?.language === 'Hindi' ? 'Hindi' : 'English';
+    const inviteCode = String(req.body?.inviteCode || '').trim();
+    const childIdentifier = String(req.body?.childIdentifier || req.body?.studentEmail || '').trim();
+
+    let matchedClassCode: ReturnType<typeof invitationStore.getClassCodeForTeacher> = null;
+    let newAccountStatus: 'ACTIVE' | 'PENDING' = 'ACTIVE';
+    let assignedTeacherId: string | undefined;
+    let grade: 'Class 3' | 'Class 4' | 'Class 5' = 'Class 5';
+    let section: string | undefined;
+    let approvedBy: string | undefined;
+
+    if (requestedRole === 'STUDENT' || requestedRole === 'PARENT') {
+      if (!inviteCode) {
+        return res.status(400).json({
+          error: 'Please enter the class registration code provided by your Class Teacher.',
+        });
+      }
+      const check = invitationStore.validateCommonClassCode(inviteCode, requestedRole);
+      if (!check.valid || !check.classCode) {
+        return res.status(check.statusCode || 400).json({ error: check.error || 'Invalid class registration code.' });
+      }
+      matchedClassCode = check.classCode;
+      assignedTeacherId = matchedClassCode.teacherId;
+      grade = matchedClassCode.grade;
+      section = matchedClassCode.section;
+      newAccountStatus = 'ACTIVE';
+      approvedBy = matchedClassCode.teacherName;
+
+      // Reject cross-teacher child linking BEFORE creating the parent account
+      if (requestedRole === 'PARENT' && childIdentifier) {
+        const existingChild = authStore.getUserByIdentifier(childIdentifier);
+        if (
+          existingChild &&
+          existingChild.role === 'STUDENT' &&
+          existingChild.assignedTeacherId &&
+          existingChild.assignedTeacherId !== matchedClassCode.teacherId
+        ) {
+          return res.status(403).json({
+            error: 'This child account belongs to a different teacher. Please check your child’s email or username.',
+          });
+        }
+      }
+    } else {
+      // Teachers register normally without any invitation code
+      newAccountStatus = 'ACTIVE';
+      approvedBy = 'SELF_REGISTERED';
+    }
+
+    const result = authStore.linkOrCreateFirebaseEmailUser({
+      firebaseUid: verifiedToken.uid,
+      username: typeof req.body?.username === 'string' ? req.body.username : undefined,
+      name: fullName,
+      email: verifiedToken.email,
+      emailVerified: verifiedToken.emailVerified,
+      role: requestedRole,
+      status: newAccountStatus,
+      grade: requestedRole === 'STUDENT' ? grade : undefined,
+      section,
+      language,
+      assignedTeacherId,
+      inviteId: matchedClassCode?.id,
+      approvedBy,
+    });
+
+    if (result.error || !result.user) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed.' });
+    }
+
+    const userRecord = authStore.getUserById(result.user.id)!;
+
+    // Create initial StudentStateRecord for new students
+    if (result.isNew && userRecord.role === 'STUDENT' && !studentRecords[userRecord.id]) {
+      studentRecords[userRecord.id] = {
+        id: userRecord.id,
+        name: userRecord.name,
+        grade: userRecord.grade || 'Class 5',
+        language: userRecord.language || 'English',
+        activeSkillId: 'num-rec',
+        creditPoints: 0,
+        completedActivitiesCount: 0,
+        skills: {},
+        lastActive: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      persistAppData();
+    }
+
+    // Track common class code usage & automatically link student, parent, and child
+    if (matchedClassCode) {
+      if (result.isNew) {
+        invitationStore.incrementClassCodeUsage(matchedClassCode.id);
+      }
+      if (userRecord.role === 'STUDENT') {
+        authStore.autoFulfillPendingParentRequestsForStudent(
+          userRecord.id,
+          matchedClassCode.teacherId,
+          matchedClassCode.teacherName
+        );
+      } else if (userRecord.role === 'PARENT' && childIdentifier) {
+        authStore.tryLinkParentWithChildByIdentifier({
+          parentId: userRecord.id,
+          childIdentifier,
+          expectedTeacherId: matchedClassCode.teacherId,
+          teacherName: matchedClassCode.teacherName,
+        });
+      }
+    }
+
+    // STRICTLY block dashboard access until email is verified
+    if (!verifiedToken.emailVerified) {
+      return res.status(202).json({
+        success: true,
+        emailVerificationRequired: true,
+        message: 'Please check your email to verify your account',
+      });
+    }
+
+    if (userRecord.status === 'PENDING') {
+      return res.status(202).json({
+        success: true,
+        pendingApproval: true,
+        message:
+          'Your Class Teacher account request has been submitted. An authorized administrator must approve it before you can access the dashboard.',
+      });
+    }
+
+    const session = authStore.createSession(userRecord);
+    setSessionCookie(req, res, session.token);
+    const freshUser = authStore.getUserById(userRecord.id) || userRecord;
+    const { passwordHash: _ph, salt: _s, ...safeUser } = freshUser;
+    return res.json({
+      success: true,
+      user: safeUser,
+      sessionId: session.sessionId,
+      redirectTo: getDashboardRouteForRole(freshUser.role),
+    });
+  });
+
+  // Firebase Email/Password login (blocks unverified emails, activates claimed invitations upon verification)
+  app.post('/api/auth/firebase-login', async (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
+    }
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    if (!idToken) {
+      return res.status(400).json({ error: 'Missing authentication token.' });
+    }
+
+    let verifiedToken;
+    try {
+      verifiedToken = await verifyFirebaseIdToken(idToken, { allowUnverified: true });
+    } catch (err: any) {
+      return res.status(401).json({
+        error: err?.message || 'Could not verify your account. Please sign in again.',
+      });
+    }
+
+    if (!verifiedToken.emailVerified) {
+      return res.status(403).json({
+        emailVerificationRequired: true,
+        error: 'Please check your email to verify your account',
+      });
+    }
+
+    const expectedRoleRaw = String(req.body?.expectedRole || '').toUpperCase();
+    const expectedRole: AccountRole | null =
+      expectedRoleRaw === 'STUDENT' || expectedRoleRaw === 'PARENT' || expectedRoleRaw === 'TEACHER'
+        ? (expectedRoleRaw as AccountRole)
+        : null;
+
+    let userRecord =
+      authStore.getUserByFirebaseUid(verifiedToken.uid) ||
+      authStore.getUserByEmail(verifiedToken.email);
+
+    if (!userRecord) {
+      return res.status(404).json({
+        error: 'No Foundation Gap account found for this email. Please register first using your teacher-provided code.',
+      });
+    }
+
+    if (expectedRole && userRecord.role !== expectedRole) {
+      return res.status(403).json({
+        error: `This email is registered as a ${userRecord.role === 'TEACHER' ? 'Class Teacher' : userRecord.role === 'PARENT' ? 'Parent' : 'Student'}. Please switch to the correct tab to sign in.`,
+      });
+    }
+
+    if (userRecord.status === 'PENDING') {
+      return res.status(403).json({
+        error: 'Your account is awaiting approval from an authorized Class Teacher.',
+      });
+    }
+    if (userRecord.status === 'REJECTED') {
+      return res.status(403).json({
+        error: 'Your account request was declined. Please contact your Class Teacher.',
+      });
+    }
+
+    // Link & activate email-verified user and any claimed invitation
+    authStore.linkOrCreateFirebaseEmailUser({
+      firebaseUid: verifiedToken.uid,
+      name: userRecord.name,
+      email: verifiedToken.email,
+      emailVerified: true,
+      role: userRecord.role,
+      status: userRecord.status,
+    });
+
+    const claimedInvite = invitationStore.findByClaimedFirebaseUid(verifiedToken.uid);
+    if (claimedInvite && claimedInvite.status !== 'ACTIVE') {
+      invitationStore.activateInvite({
+        inviteId: claimedInvite.id,
+        userId: userRecord.id,
+        firebaseUid: verifiedToken.uid,
+        email: verifiedToken.email,
+      });
+      if (userRecord.role === 'PARENT') {
+        const pairedStu = claimedInvite.linkedStudentId
+          ? authStore.getUserById(claimedInvite.linkedStudentId)
+          : (() => {
+              const stuInv = invitationStore.getPairedStudentInvite(claimedInvite);
+              return stuInv?.linkedStudentId ? authStore.getUserById(stuInv.linkedStudentId) : undefined;
+            })();
+        if (pairedStu && pairedStu.role === 'STUDENT') {
+          authStore.linkParentToStudent(userRecord.id, pairedStu.id, claimedInvite.teacherName);
+        }
+      }
+    }
+
+    userRecord = authStore.getUserById(userRecord.id)!;
+
+    // Clear old session before issuing fresh session
+    const oldToken = getSessionTokenFromReq(req);
+    if (oldToken) {
+      authStore.revokeSessionToken(oldToken);
+    }
+
+    const deviceTypeRaw = String(req.body?.deviceType || '').toLowerCase();
+    const deviceType: LoginDeviceType =
+      deviceTypeRaw === 'mobile' || deviceTypeRaw === 'tablet' ? deviceTypeRaw : 'desktop';
+    const browser = String(req.body?.browser || 'Browser').replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || 'Browser';
+
+    const session = authStore.createSession(userRecord);
+    setSessionCookie(req, res, session.token);
+
+    try {
+      const { record, isDuplicate } = loginActivityStore.recordSuccessfulStudentLogin({
+        sessionId: session.sessionId,
+        studentId: userRecord.id,
+        firebaseUid: verifiedToken.uid,
+        teacherUid: userRecord.assignedTeacherUid,
+        role: userRecord.role,
+        studentName: userRecord.name,
+        grade: userRecord.grade || 'Class 5',
+        email: userRecord.email,
+        deviceType,
+        browser,
+        authProvider: 'password',
+      });
+      if (userRecord.role === 'STUDENT' && !isDuplicate) {
+        void pushLoginRecordToWebhook(record);
+      }
+    } catch (err) {
+      console.error('Firebase email login activity tracking error:', err);
+    }
+
+    const { passwordHash: _ph, salt: _s, ...safeUser } = userRecord;
+    return res.json({
+      success: true,
+      user: safeUser,
+      sessionId: session.sessionId,
+      redirectTo: getDashboardRouteForRole(userRecord.role),
     });
   });
 
@@ -574,35 +1247,112 @@ async function startServer() {
   // AUTHORIZED CLASS TEACHER ADMIN APIs
   // ==========================================
 
-  app.get('/api/auth/admin/users', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
-    return res.json({ users: authStore.listUsers() });
+  app.get('/api/auth/admin/users', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    if (isAdminUser(caller)) {
+      return res.json({ users: authStore.listUsers(), isAdmin: true });
+    }
+    // Non-admin teachers see only themselves, their assigned students, and those students' linked parents
+    const assignedStudentIds = new Set(authStore.getAssignedStudentIdsForTeacher(caller.id));
+    const scopedUsers = authStore.listUsers().filter((u) => {
+      if (u.id === caller.id) return true;
+      if (u.role === 'STUDENT') return assignedStudentIds.has(u.id);
+      if (u.role === 'PARENT') {
+        return u.linkedStudentIds.some((sid) => assignedStudentIds.has(sid));
+      }
+      return false;
+    });
+    return res.json({ users: scopedUsers, isAdmin: false });
   });
 
-  app.get('/api/auth/admin/pending', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
-    return res.json({ pending: authStore.listPendingUsers() });
+  app.get('/api/auth/admin/pending', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    if (isAdminUser(caller)) {
+      return res.json({ pending: authStore.listPendingUsers() });
+    }
+    // Non-admin teachers only see pending parents whose link request targets one of their assigned students
+    const assignedStudentIds = new Set(authStore.getAssignedStudentIdsForTeacher(caller.id));
+    const relatedParentIds = new Set(
+      authStore
+        .listAllLinkRequests()
+        .filter((r) => r.matchedStudentId && assignedStudentIds.has(r.matchedStudentId))
+        .map((r) => r.parentId)
+    );
+    const pending = authStore
+      .listPendingUsers()
+      .filter((u) => u.role === 'PARENT' && relatedParentIds.has(u.id));
+    return res.json({ pending });
   });
 
   app.post('/api/auth/admin/approve', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const userId = String(req.body?.userId || '');
-    const result = authStore.updateUserStatus(userId, 'ACTIVE', req.authUser!.email);
+    const target = authStore.getUserById(userId);
+    if (!target) return res.status(404).json({ error: 'User account not found.' });
+    if (target.role === 'TEACHER' && !isAdminUser(caller)) {
+      return res.status(403).json({ error: 'Only an authorized administrator can approve teacher accounts.' });
+    }
+    if (target.role === 'STUDENT' && !canTeacherAccessStudent(caller, target.id)) {
+      return res.status(403).json({ error: 'You can only manage students assigned to you.' });
+    }
+    if (target.role === 'PARENT' && !isAdminUser(caller)) {
+      const assignedIds = new Set(authStore.getAssignedStudentIdsForTeacher(caller.id));
+      const hasLinkedOrRequested =
+        target.linkedStudentIds.some((sid) => assignedIds.has(sid)) ||
+        authStore.listAllLinkRequests().some(
+          (r) => r.parentId === target.id && r.matchedStudentId && assignedIds.has(r.matchedStudentId)
+        );
+      if (!hasLinkedOrRequested) {
+        return res.status(403).json({ error: 'You can only approve parents linked to your assigned students.' });
+      }
+    }
+    const result = authStore.updateUserStatus(userId, 'ACTIVE', caller.email);
     if (result.error) return res.status(404).json({ error: result.error });
     return res.json({ success: true, user: result.user });
   });
 
   app.post('/api/auth/admin/reject', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const userId = String(req.body?.userId || '');
+    const target = authStore.getUserById(userId);
+    if (!target) return res.status(404).json({ error: 'User account not found.' });
+    if (target.role === 'TEACHER' && !isAdminUser(caller)) {
+      return res.status(403).json({ error: 'Only an authorized administrator can decline teacher accounts.' });
+    }
+    if (target.role === 'STUDENT' && !canTeacherAccessStudent(caller, target.id)) {
+      return res.status(403).json({ error: 'You can only manage students assigned to you.' });
+    }
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : undefined;
-    const result = authStore.updateUserStatus(userId, 'REJECTED', req.authUser!.email, reason);
+    const result = authStore.updateUserStatus(userId, 'REJECTED', caller.email, reason);
     if (result.error) return res.status(404).json({ error: result.error });
     return res.json({ success: true, user: result.user });
   });
 
   app.post('/api/auth/admin/create-user', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const roleRaw = String(req.body?.role || '').toUpperCase();
     if (roleRaw !== 'STUDENT' && roleRaw !== 'PARENT' && roleRaw !== 'TEACHER') {
       return res.status(400).json({ error: 'Role must be STUDENT, PARENT, or TEACHER.' });
     }
     const role = roleRaw as AccountRole;
+    if (role === 'TEACHER' && !isAdminUser(caller)) {
+      return res.status(403).json({ error: 'Only an authorized administrator can create Teacher accounts.' });
+    }
+
+    // For new students created by a teacher/admin: assign to the chosen teacher (admin) or creating teacher
+    let assignedTeacherId: string | undefined;
+    if (role === 'STUDENT') {
+      const requestedTeacherId =
+        isAdminUser(caller) && typeof req.body?.assignedTeacherId === 'string' && req.body.assignedTeacherId.trim()
+          ? req.body.assignedTeacherId.trim()
+          : caller.id;
+      const targetTeacher = authStore.getUserById(requestedTeacherId);
+      if (!targetTeacher || targetTeacher.role !== 'TEACHER' || targetTeacher.status !== 'ACTIVE') {
+        return res.status(400).json({ error: 'Assigned teacher must be an active Class Teacher account.' });
+      }
+      assignedTeacherId = targetTeacher.id;
+    }
+
     const result = authStore.createUser({
       name: req.body?.name,
       email: req.body?.email,
@@ -610,8 +1360,10 @@ async function startServer() {
       role,
       status: 'ACTIVE',
       grade: req.body?.grade,
+      section: role === 'STUDENT' ? sanitizeSection(req.body?.section) : undefined,
+      assignedTeacherId,
       language: req.body?.language === 'Hindi' ? 'Hindi' : 'English',
-      approvedBy: req.authUser!.email,
+      approvedBy: caller.email,
     });
     if (result.error || !result.user) {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Could not create user.' });
@@ -635,17 +1387,101 @@ async function startServer() {
   });
 
   app.post('/api/auth/admin/link-parent', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const { parentId, studentEmailOrId } = req.body || {};
-    const result = authStore.linkParentToStudent(String(parentId || ''), String(studentEmailOrId || ''));
+    const query = String(studentEmailOrId || '').trim();
+    const matchedStudent = authStore.listStudents().find(
+      (s) => s.id === query || s.email === normalizeEmail(query)
+    );
+    if (!matchedStudent) {
+      return res.status(404).json({ error: 'No registered student found with that email or ID.' });
+    }
+    if (!canTeacherAccessStudent(caller, matchedStudent.id)) {
+      return res.status(403).json({
+        error: 'Access denied. You can only link parents to students assigned to you.',
+      });
+    }
+    const result = authStore.linkParentToStudent(String(parentId || ''), matchedStudent.id, caller.email);
     if (result.error) return res.status(400).json({ error: result.error });
-    return res.json({ success: true, parent: result.parent, student: result.student });
+    return res.json({
+      success: true,
+      alreadyLinked: Boolean(result.alreadyLinked),
+      parent: result.parent,
+      student: result.student,
+      link: result.link,
+    });
   });
 
   app.post('/api/auth/admin/unlink-parent', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const { parentId, studentId } = req.body || {};
+    if (!canTeacherAccessStudent(caller, String(studentId || ''))) {
+      return res.status(403).json({
+        error: 'Access denied. You can only unlink parents for students assigned to you.',
+      });
+    }
     const parent = authStore.unlinkParentFromStudent(String(parentId || ''), String(studentId || ''));
     if (!parent) return res.status(404).json({ error: 'Parent not found.' });
     return res.json({ success: true, parent });
+  });
+
+  // ==========================================
+  // AUTHORIZED ADMINISTRATOR: TEACHER–STUDENT–PARENT MAPPING APIs
+  // ==========================================
+
+  app.get('/api/admin/assignments', requireAdminTeacher, (_req: AuthedRequest, res: Response) => {
+    return res.json({
+      teachers: authStore.listTeachers().filter((t) => t.status === 'ACTIVE'),
+      students: authStore.listStudents(),
+      parents: authStore.listParents(),
+      assignments: authStore.getTeacherAssignments(),
+      parentLinks: authStore.getParentStudentLinks(),
+    });
+  });
+
+  app.post('/api/admin/assign-student', requireAdminTeacher, (req: AuthedRequest, res: Response) => {
+    const { studentId, teacherId, section } = req.body || {};
+    const result = authStore.assignOrTransferStudent({
+      studentId: String(studentId || '').trim(),
+      teacherId: String(teacherId || '').trim(),
+      section: typeof section === 'string' ? section : undefined,
+      actorId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      isTransfer: false,
+    });
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json({
+      success: true,
+      student: result.student,
+      teacher: result.teacher,
+      assignment: result.assignment,
+      updatedParentsCount: result.updatedParents?.length || 0,
+    });
+  });
+
+  app.post('/api/admin/transfer-student', requireAdminTeacher, (req: AuthedRequest, res: Response) => {
+    const { studentId, teacherId, section } = req.body || {};
+    const result = authStore.assignOrTransferStudent({
+      studentId: String(studentId || '').trim(),
+      teacherId: String(teacherId || '').trim(),
+      section: typeof section === 'string' ? section : undefined,
+      actorId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      isTransfer: true,
+    });
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json({
+      success: true,
+      student: result.student,
+      teacher: result.teacher,
+      assignment: result.assignment,
+      updatedParentsCount: result.updatedParents?.length || 0,
+      message: `${result.student?.name} transferred to ${result.teacher?.name}. ${result.updatedParents?.length || 0} linked parent record(s) updated automatically.`,
+    });
   });
 
   // ==========================================
@@ -748,12 +1584,41 @@ async function startServer() {
       loginEvents.length > 0 ||
       (Number(record?.completedActivitiesCount) || 0) > 0;
 
+    const assignedTeacher = authStore.getTeacherForStudent(stuUser.id);
+    const linkedParents = authStore.getParentsForStudent(stuUser.id).map((p) => ({
+      id: p.id,
+      firebaseUid: p.firebaseUid || null,
+      name: p.name,
+      email: p.email,
+      status: p.status,
+      emailVerified: p.emailVerified ?? (p.authProvider === 'google.com'),
+      registrationStatus: p.registrationStatus || (p.status === 'ACTIVE' ? 'ACTIVE' : 'PENDING_VERIFICATION'),
+    }));
+    const latestParentInvite = invitationStore.findLatestForStudent(stuUser.id, 'PARENT');
+    const parentRegistrationStatus =
+      linkedParents.length > 0
+        ? linkedParents[0].registrationStatus
+        : latestParentInvite?.status || 'NOT_INVITED';
+
     return {
       id: stuUser.id,
+      firebaseUid: stuUser.firebaseUid || null,
       name: stuUser.name,
       email: stuUser.email,
+      photoURL: stuUser.photoURL || null,
       grade: stuUser.grade || 'Class 5',
+      section: stuUser.section || '',
       language: stuUser.language || 'English',
+      accountStatus: stuUser.status,
+      authProvider: stuUser.authProvider || 'password',
+      emailVerified: stuUser.emailVerified ?? (stuUser.authProvider === 'google.com'),
+      registrationStatus: stuUser.registrationStatus || (stuUser.status === 'ACTIVE' ? 'ACTIVE' : 'PENDING_VERIFICATION'),
+      parentRegistrationStatus,
+      lastLoginAt: stuUser.lastLoginAt || loginEvents[0]?.timestamp || null,
+      assignedTeacherId: assignedTeacher?.id || stuUser.assignedTeacherId || null,
+      assignedTeacherUid: assignedTeacher?.firebaseUid || stuUser.assignedTeacherUid || null,
+      assignedTeacherName: assignedTeacher?.name || stuUser.assignedTeacherName || null,
+      parents: linkedParents,
       creditPoints: Number(record?.creditPoints) || 0,
       completedLessonsCount,
       learningTimeMinutes: Math.max(0, Math.round(totalTimeMs / 60000)),
@@ -929,19 +1794,27 @@ async function startServer() {
         if (!stuUser || stuUser.role !== 'STUDENT') return null;
         const summary = computeStudentSummary({
           id: stuUser.id,
+          firebaseUid: stuUser.firebaseUid,
           name: stuUser.name,
           email: stuUser.email,
+          photoURL: stuUser.photoURL,
           role: stuUser.role,
           status: stuUser.status,
           grade: stuUser.grade,
+          section: stuUser.section,
           language: stuUser.language,
+          assignedTeacherId: stuUser.assignedTeacherId,
+          assignedTeacherUid: stuUser.assignedTeacherUid,
+          assignedTeacherName: stuUser.assignedTeacherName,
           linkedStudentIds: stuUser.linkedStudentIds,
           createdAt: stuUser.createdAt,
           updatedAt: stuUser.updatedAt,
         });
+        const { parents: _omitParents, ...parentSafeSummary } = summary;
         return {
-          ...summary,
+          ...parentSafeSummary,
           classRank: rankMap.get(stuUser.id) || null,
+          cheers: cheersStore.listForStudent(stuUser.id),
         };
       })
       .filter(Boolean);
@@ -974,15 +1847,31 @@ async function startServer() {
   // TEACHER-ONLY LINK REQUEST & REAL CLASSROOM DASHBOARD APIs
   // ==========================================
 
-  app.get('/api/teacher/link-requests', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
-    return res.json({ requests: authStore.listAllLinkRequests() });
+  app.get('/api/teacher/link-requests', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const allReqs = authStore.listAllLinkRequests();
+    if (isAdminUser(caller)) {
+      return res.json({ requests: allReqs });
+    }
+    const assignedIds = new Set(authStore.getAssignedStudentIdsForTeacher(caller.id));
+    return res.json({
+      requests: allReqs.filter((r) => r.matchedStudentId && assignedIds.has(r.matchedStudentId)),
+    });
   });
 
   app.post(
     '/api/teacher/link-requests/:id/approve',
     requireRole('TEACHER'),
     (req: AuthedRequest, res: Response) => {
-      const result = authStore.approveLinkRequest(req.params.id, req.authUser!.email);
+      const caller = req.authUser!;
+      const existingReq = authStore.listAllLinkRequests().find((r) => r.id === req.params.id);
+      if (!existingReq) return res.status(404).json({ error: 'Link request not found.' });
+      if (existingReq.matchedStudentId && !canTeacherAccessStudent(caller, existingReq.matchedStudentId)) {
+        return res.status(403).json({
+          error: 'Access denied. You can only approve parent links for students assigned to you.',
+        });
+      }
+      const result = authStore.approveLinkRequest(req.params.id, caller.email);
       if (result.error) return res.status(400).json({ error: result.error });
       return res.json({
         success: true,
@@ -997,20 +1886,37 @@ async function startServer() {
     '/api/teacher/link-requests/:id/decline',
     requireRole('TEACHER'),
     (req: AuthedRequest, res: Response) => {
-      const result = authStore.declineLinkRequest(req.params.id, req.authUser!.email);
+      const caller = req.authUser!;
+      const existingReq = authStore.listAllLinkRequests().find((r) => r.id === req.params.id);
+      if (!existingReq) return res.status(404).json({ error: 'Link request not found.' });
+      if (existingReq.matchedStudentId && !canTeacherAccessStudent(caller, existingReq.matchedStudentId)) {
+        return res.status(403).json({
+          error: 'Access denied. You can only manage parent links for students assigned to you.',
+        });
+      }
+      const result = authStore.declineLinkRequest(req.params.id, caller.email);
       if (result.error) return res.status(400).json({ error: result.error });
       return res.json({ success: true, request: result.request });
     }
   );
 
-  // Real-data Teacher Classroom Dashboard (zero hardcoded students or demo stats)
-  app.get('/api/teacher/dashboard', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
-    const allStudents = authStore.listStudents();
+  // Scoped Teacher Classroom Dashboard: each teacher sees ONLY their assigned students
+  app.get('/api/teacher/dashboard', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const assignedStudents = authStore.getAssignedStudentsForTeacher(caller.id);
+    const assignedIds = new Set(assignedStudents.map((s) => s.id));
+    const scopedAttempts = collectedAttempts.filter((a) => assignedIds.has(a.studentId));
     const rankMap = computeClassRankingMap();
-    const studentSummaries = allStudents.map((stu) => ({
-      ...computeStudentSummary(stu),
-      classRank: rankMap.get(stu.id) || null,
-    }));
+
+    const studentSummaries = assignedStudents.map((stu) => {
+      const sentCheers = cheersStore.listByTeacher(caller.id, stu.id);
+      return {
+        ...computeStudentSummary(stu),
+        classRank: rankMap.get(stu.id) || null,
+        cheersSentCount: sentCheers.length,
+        recentCheers: sentCheers.slice(0, 5),
+      };
+    });
 
     const activeStudents = studentSummaries.filter((s) => s.isActive).length;
     const studentsNeedingSupport = studentSummaries.filter((s) => s.needsSupport).length;
@@ -1022,9 +1928,9 @@ async function startServer() {
           )
         : 0;
 
-    const mathAttemptsAll = collectedAttempts.filter((a) => MATH_SKILL_IDS.has(a.skillId));
+    const mathAttemptsAll = scopedAttempts.filter((a) => MATH_SKILL_IDS.has(a.skillId));
     const mathCorrectAll = mathAttemptsAll.filter((a) => a.isCorrect).length;
-    const englishAttemptsAll = collectedAttempts.filter((a) => ENGLISH_SKILL_IDS.has(a.skillId));
+    const englishAttemptsAll = scopedAttempts.filter((a) => ENGLISH_SKILL_IDS.has(a.skillId));
     const englishCorrectAll = englishAttemptsAll.filter((a) => a.isCorrect).length;
 
     const mathPerformancePercent =
@@ -1034,7 +1940,6 @@ async function startServer() {
         ? Math.round((englishCorrectAll / englishAttemptsAll.length) * 100)
         : 0;
 
-    // Real Learning Gap Analysis computed purely from actual student records & attempts
     const gapMap: Record<
       string,
       {
@@ -1063,7 +1968,7 @@ async function startServer() {
 
     const studentById = new Map(studentSummaries.map((s) => [s.id, s]));
 
-    for (const att of collectedAttempts) {
+    for (const att of scopedAttempts) {
       if (!att.skillId) continue;
       const entry = ensureGapEntry(att.skillId);
       entry.totalAttempts += 1;
@@ -1113,14 +2018,20 @@ async function startServer() {
     }
 
     return res.json({
+      isAdmin: isAdminUser(caller),
+      teacher: {
+        id: caller.id,
+        name: caller.name,
+        firebaseUid: caller.firebaseUid || null,
+      },
       summary: {
-        totalRegisteredStudents: allStudents.length,
+        totalRegisteredStudents: assignedStudents.length,
         activeStudents,
         studentsNeedingSupport,
         overallProgressPercent,
         mathPerformancePercent,
         englishPerformancePercent,
-        totalAttempts: collectedAttempts.length,
+        totalAttempts: scopedAttempts.length,
         mathAttemptsCount: mathAttemptsAll.length,
         englishAttemptsCount: englishAttemptsAll.length,
       },
@@ -1142,10 +2053,19 @@ async function startServer() {
   // ==========================================
 
   app.get('/api/teacher/login-activity', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const search = typeof req.query.search === 'string' ? req.query.search : '';
     const date = typeof req.query.date === 'string' ? req.query.date : '';
     const limit = Number(req.query.limit) || 200;
-    const { records, stats } = loginActivityStore.listRecords({ search, date, limit });
+    const allowedUserIds = isAdminUser(caller)
+      ? undefined
+      : new Set([caller.id, ...authStore.getAssignedStudentIdsForTeacher(caller.id)]);
+    const { records, stats } = loginActivityStore.listRecords({
+      search,
+      date,
+      limit,
+      allowedUserIds,
+    });
     return res.json({ records, stats });
   });
 
@@ -1446,14 +2366,26 @@ async function startServer() {
   app.get(
     '/api/teacher/login-activity/export/csv',
     requireRole('TEACHER'),
-    (_req: AuthedRequest, res: Response) => {
-      const { records } = loginActivityStore.listRecords({ limit: 1000 });
+    (req: AuthedRequest, res: Response) => {
+      const caller = req.authUser!;
+      const allowedUserIds = isAdminUser(caller)
+        ? undefined
+        : new Set([caller.id, ...authStore.getAssignedStudentIdsForTeacher(caller.id)]);
+      const { records } = loginActivityStore.listRecords({ limit: 1000, allowedUserIds });
       const escapeCsv = (val: unknown) => {
         const clean = sanitizeSheetCell(val).replace(/"/g, '""');
         return `"${clean}"`;
       };
+      const headers = [
+        ...LOGIN_SHEET_HEADERS,
+        'Role',
+        'Firebase UID',
+        'Device Type',
+        'Browser',
+        'Sign-In Method',
+      ];
       const lines = [
-        LOGIN_SHEET_HEADERS.map(escapeCsv).join(','),
+        headers.map(escapeCsv).join(','),
         ...records.map((r) =>
           [
             r.studentId,
@@ -1463,6 +2395,11 @@ async function startServer() {
             r.loginDate,
             r.loginTime,
             r.status,
+            r.role || 'STUDENT',
+            r.firebaseUid || '',
+            r.deviceType || 'desktop',
+            r.browser || '',
+            r.authProvider === 'google.com' ? 'Google' : 'Email',
           ]
             .map(escapeCsv)
             .join(',')
@@ -1471,6 +2408,297 @@ async function startServer() {
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="student-login-activity.csv"');
       return res.send(lines.join('\n'));
+    }
+  );
+
+  // ==========================================
+  // Teacher Single Common Class Registration Code
+  // ==========================================
+  app.get('/api/teacher/class-code', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const classCode = invitationStore.getClassCodeForTeacher(caller.id);
+    const assignedStudents = authStore.getAssignedStudentsForTeacher(caller.id);
+    const registeredParentsCount = authStore
+      .listUsers()
+      .filter(
+        (u) =>
+          u.role === 'PARENT' &&
+          (u.assignedTeacherId === caller.id || (u.linkedTeacherIds || []).includes(caller.id))
+      ).length;
+    return res.json({
+      classCode,
+      registeredStudentsCount: assignedStudents.length,
+      registeredParentsCount,
+    });
+  });
+
+  app.put('/api/teacher/class-code', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const grade: 'Class 3' | 'Class 4' | 'Class 5' =
+      req.body?.grade === 'Class 3' || req.body?.grade === 'Class 4' || req.body?.grade === 'Class 5'
+        ? req.body.grade
+        : 'Class 5';
+    const section = sanitizeSection(req.body?.section) || 'A';
+    const customCode = typeof req.body?.customCode === 'string' ? req.body.customCode : undefined;
+    const regenerate = Boolean(req.body?.regenerate);
+
+    const result = invitationStore.setTeacherClassCode({
+      teacherId: caller.id,
+      teacherUid: caller.firebaseUid,
+      teacherName: caller.name,
+      grade,
+      section,
+      customCode,
+      regenerate,
+    });
+    if (result.error || !result.classCode) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Could not save class registration code.' });
+    }
+    return res.json({ success: true, classCode: result.classCode });
+  });
+
+  app.post('/api/teacher/class-code/status', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const isActive = Boolean(req.body?.isActive);
+    const result = invitationStore.setTeacherClassCodeActive(caller.id, isActive);
+    if (result.error || !result.classCode) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Could not update class code status.' });
+    }
+    return res.json({ success: true, classCode: result.classCode });
+  });
+
+  // Legacy individual invitation routes (individual code creation is disabled in favor of one common class code per teacher)
+  app.get('/api/teacher/invitations', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const invites = invitationStore.listForTeacher(caller.id, isAdminUser(caller));
+    return res.json({ invitations: invites });
+  });
+
+  app.post('/api/teacher/invitations', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+    return res.status(410).json({
+      error:
+        'Individual student and parent codes are disabled. Each teacher uses one common class registration code via PUT /api/teacher/class-code.',
+    });
+  });
+
+  app.post(
+    '/api/teacher/invitations/:id/regenerate',
+    requireRole('TEACHER'),
+    (_req: AuthedRequest, res: Response) => {
+      return res.status(410).json({
+        error:
+          'Individual student and parent codes are disabled. Update your common class registration code instead.',
+      });
+    }
+  );
+
+  app.post(
+    '/api/teacher/invitations/:id/revoke',
+    requireRole('TEACHER'),
+    (_req: AuthedRequest, res: Response) => {
+      return res.status(410).json({
+        error:
+          'Individual student and parent codes are disabled. Deactivate your common class registration code instead.',
+      });
+    }
+  );
+
+  // Shared helper for scoped, deduplicated, zero-secret Student List rows
+  const STUDENT_LIST_HEADERS = [
+    'Student Name',
+    'Student Email',
+    'Student UID',
+    'Class',
+    'Section',
+    'Parent Name',
+    'Parent Email',
+    'Registration Status',
+    'Email Verification Status',
+    'Last Login Date',
+  ];
+
+  const buildScopedStudentListRows = (teacher: SafeUser): string[][] => {
+    const assigned = authStore.getAssignedStudentsForTeacher(teacher.id);
+    const seen = new Set<string>();
+    const rows: string[][] = [];
+
+    for (const stu of assigned) {
+      if (seen.has(stu.id)) continue;
+      seen.add(stu.id);
+      const parents = authStore.getParentsForStudent(stu.id);
+      const parentNames = parents.map((p) => p.name).join('; ') || '—';
+      const parentEmails = parents.map((p) => p.email).join('; ') || '—';
+      const regStatus =
+        stu.registrationStatus || (stu.status === 'ACTIVE' ? 'ACTIVE' : 'PENDING_VERIFICATION');
+      const verified =
+        stu.emailVerified ?? stu.authProvider === 'google.com' ? 'Verified' : 'Pending Verification';
+      const lastLogin = stu.lastLoginAt
+        ? new Date(stu.lastLoginAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+        : 'Never';
+      // Never include passwords, password hashes, invitation codes, or auth tokens
+      rows.push([
+        stu.name,
+        stu.email,
+        stu.firebaseUid || stu.id,
+        stu.grade || 'Class 5',
+        stu.section || 'A',
+        parentNames,
+        parentEmails,
+        regStatus,
+        verified,
+        lastLogin,
+      ]);
+    }
+    return rows;
+  };
+
+  app.get(
+    '/api/teacher/students/export/csv',
+    requireRole('TEACHER'),
+    (req: AuthedRequest, res: Response) => {
+      const caller = req.authUser!;
+      const rows = buildScopedStudentListRows(caller);
+      const escapeCsv = (val: unknown) => {
+        const clean = sanitizeSheetCell(val).replace(/"/g, '""');
+        return `"${clean}"`;
+      };
+      const lines = [
+        STUDENT_LIST_HEADERS.map(escapeCsv).join(','),
+        ...rows.map((row) => row.map(escapeCsv).join(',')),
+      ];
+      // UTF-8 BOM ensures clean display in Excel & Google Sheets import
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="my-student-list.csv"');
+      return res.send('\uFEFF' + lines.join('\n'));
+    }
+  );
+
+  app.post(
+    '/api/teacher/students/export/google-sheet',
+    requireRole('TEACHER'),
+    async (req: AuthedRequest, res: Response) => {
+      const caller = req.authUser!;
+      const config = loginActivityStore.getRawConfig();
+      if (!config.spreadsheetId) {
+        return res.status(400).json({
+          connected: false,
+          error: 'No Google Sheet is connected yet. Connect a spreadsheet in Student Activity Monitoring or download the CSV/Excel file.',
+        });
+      }
+      const authHeader = String(req.headers.authorization || '');
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return res.status(401).json({
+          connected: false,
+          requiresGoogleAuth: true,
+          error: 'Please authorize Google Sheets access with your teacher Google account.',
+        });
+      }
+
+      const spreadsheetId = config.spreadsheetId;
+      const tabName = 'Student List';
+      const rows = buildScopedStudentListRows(caller);
+      const safeValues = [
+        STUDENT_LIST_HEADERS.map((h) => sanitizeSheetCell(h)),
+        ...rows.map((r) => r.map((c) => sanitizeSheetCell(c))),
+      ];
+
+      const sheetsFetch = async (url: string, init?: RequestInit) => {
+        const response = await fetch(url, {
+          ...init,
+          headers: {
+            Authorization: `Bearer ${bearerToken}`,
+            'Content-Type': 'application/json',
+            ...(init?.headers || {}),
+          },
+        });
+        const text = await response.text().catch(() => '');
+        let json: any = null;
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          json = null;
+        }
+        return { ok: response.ok, status: response.status, data: json };
+      };
+
+      try {
+        const meta = await sheetsFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=properties.title,sheets(properties(title))`
+        );
+        if (!meta.ok) {
+          return res.status(meta.status === 401 ? 401 : 502).json({
+            error:
+              meta.data?.error?.message ||
+              'Could not access the connected Google Sheet. Check permissions and try again.',
+          });
+        }
+        const existingTitles: string[] = (meta.data?.sheets || [])
+          .map((s: any) => s?.properties?.title)
+          .filter(Boolean);
+
+        if (!existingTitles.includes(tabName)) {
+          const addRes = await sheetsFetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                requests: [
+                  {
+                    addSheet: {
+                      properties: {
+                        title: tabName,
+                        gridProperties: {
+                          rowCount: Math.max(100, safeValues.length + 20),
+                          columnCount: STUDENT_LIST_HEADERS.length,
+                          frozenRowCount: 1,
+                        },
+                      },
+                    },
+                  },
+                ],
+              }),
+            }
+          );
+          if (!addRes.ok) {
+            return res.status(502).json({
+              error: addRes.data?.error?.message || `Could not create "${tabName}" tab.`,
+            });
+          }
+        }
+
+        // Clear & rewrite ONLY the dedicated "Student List" tab (leaves "Student Logins" untouched)
+        const clearRange = encodeURIComponent(`${quoteSheetName(tabName)}!A:Z`);
+        await sheetsFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${clearRange}:clear`,
+          { method: 'POST' }
+        );
+        const updateRange = encodeURIComponent(`${quoteSheetName(tabName)}!A1`);
+        const putRes = await sheetsFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${updateRange}?valueInputOption=RAW`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ values: safeValues }),
+          }
+        );
+        if (!putRes.ok) {
+          return res.status(502).json({
+            error: putRes.data?.error?.message || 'Failed to update the Student List sheet.',
+          });
+        }
+
+        return res.json({
+          success: true,
+          exportedCount: rows.length,
+          tabName,
+          spreadsheetUrl: config.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+          message: `Exported ${rows.length} assigned student(s) to the "${tabName}" tab in Google Sheets.`,
+        });
+      } catch (err: any) {
+        return res.status(502).json({
+          error: err?.message || 'Google Sheet export failed. You can still download the CSV/Excel file.',
+        });
+      }
     }
   );
 
@@ -1866,7 +3094,21 @@ async function startServer() {
     }
   });
 
-  // 5. Retrieve Individual Student Profile & Telemetry (Ownership & role enforced)
+  // Read-only assigned teacher info for the authenticated Student (no private teacher PII)
+  app.get('/api/student/my-teacher', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
+    const student = authStore.getUserById(req.authUser!.id);
+    if (!student) return res.status(404).json({ error: 'Student account not found.' });
+    const teacher = authStore.getTeacherForStudent(student.id);
+    return res.json({
+      assigned: Boolean(teacher),
+      teacherName: teacher?.name || student.assignedTeacherName || null,
+      teacherUid: teacher?.firebaseUid || student.assignedTeacherUid || null,
+      grade: student.grade || 'Class 5',
+      section: student.section || null,
+    });
+  });
+
+  // 5. Retrieve Individual Student Profile & Telemetry (Ownership & teacher assignment enforced)
   app.get('/api/students/:id', requireAuth, (req: AuthedRequest, res: Response) => {
     const requestedId = req.params.id;
     const caller = req.authUser!;
@@ -1876,6 +3118,9 @@ async function startServer() {
     }
     if (caller.role === 'PARENT' && !caller.linkedStudentIds.includes(requestedId)) {
       return res.status(403).json({ error: 'Parents can only access their linked child’s record.' });
+    }
+    if (caller.role === 'TEACHER' && !canTeacherAccessStudent(caller, requestedId)) {
+      return res.status(403).json({ error: 'Teachers can only access students assigned to them.' });
     }
 
     const student = studentRecords[requestedId];
@@ -1902,14 +3147,19 @@ async function startServer() {
     });
   });
 
-  // 6. Aggregated Analytics & Data Collection Overview (Class Teacher ONLY)
-  app.get('/api/data/overview', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
-    const totalAttempts = collectedAttempts.length;
-    const correctAttempts = collectedAttempts.filter((a) => a.isCorrect).length;
+  // 6. Aggregated Analytics & Data Collection Overview (Scoped to assigned students)
+  app.get('/api/data/overview', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const allowedIds = getScopedStudentIdsForTeacher(req.authUser!, true);
+    const scopedAttempts = collectedAttempts.filter((a) => allowedIds.has(a.studentId));
+    const scopedEvents = collectedEvents.filter((e) => allowedIds.has(e.studentId));
+    const scopedStudents = Object.values(studentRecords).filter((s) => allowedIds.has(s.id));
+
+    const totalAttempts = scopedAttempts.length;
+    const correctAttempts = scopedAttempts.filter((a) => a.isCorrect).length;
     const accuracy = totalAttempts > 0 ? Math.round((correctAttempts / totalAttempts) * 100) : 0;
 
     const skillStats: Record<string, { total: number; correct: number; incorrect: number }> = {};
-    collectedAttempts.forEach((att) => {
+    scopedAttempts.forEach((att) => {
       if (!skillStats[att.skillId]) {
         skillStats[att.skillId] = { total: 0, correct: 0, incorrect: 0 };
       }
@@ -1921,35 +3171,36 @@ async function startServer() {
       }
     });
 
-    const totalCreditsDistributed = collectedAttempts.reduce(
+    const totalCreditsDistributed = scopedAttempts.reduce(
       (sum, att) => sum + (att.creditsAwarded || 0),
       0
     );
 
     const eventCounts: Record<string, number> = {};
-    collectedEvents.forEach((e) => {
+    scopedEvents.forEach((e) => {
       eventCounts[e.eventType] = (eventCounts[e.eventType] || 0) + 1;
     });
 
     return res.json({
       summary: {
-        totalEvents: collectedEvents.length,
+        totalEvents: scopedEvents.length,
         totalAttempts,
         correctAttempts,
         accuracyPercent: accuracy,
         totalCreditsDistributed,
-        activeLearnersCount: Object.keys(studentRecords).length,
+        activeLearnersCount: scopedStudents.length,
       },
       skillBreakdown: skillStats,
       eventBreakdown: eventCounts,
-      recentAttempts: collectedAttempts.slice(0, 15),
-      recentEvents: collectedEvents.slice(0, 15),
+      recentAttempts: scopedAttempts.slice(0, 15),
+      recentEvents: scopedEvents.slice(0, 15),
     });
   });
 
-  // 7. List Collected Attempts (Class Teacher ONLY)
+  // 7. List Collected Attempts (Scoped to assigned students)
   app.get('/api/data/attempts', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
-    let results = [...collectedAttempts];
+    const allowedIds = getScopedStudentIdsForTeacher(req.authUser!, true);
+    let results = collectedAttempts.filter((a) => allowedIds.has(a.studentId));
     const { skillId, isCorrect, attemptType, limit } = req.query;
 
     if (skillId) {
@@ -1970,9 +3221,10 @@ async function startServer() {
     });
   });
 
-  // 8. List Collected Events (Class Teacher ONLY)
+  // 8. List Collected Events (Scoped to assigned students)
   app.get('/api/data/events', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
-    let results = [...collectedEvents];
+    const allowedIds = getScopedStudentIdsForTeacher(req.authUser!, true);
+    let results = collectedEvents.filter((e) => allowedIds.has(e.studentId));
     const { eventType, skillId, limit } = req.query;
 
     if (eventType) {
@@ -1989,8 +3241,16 @@ async function startServer() {
     });
   });
 
-  // 9. Full JSON Export Endpoint (Class Teacher ONLY)
-  app.get('/api/data/export/json', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+  // 9. Full JSON Export Endpoint (Scoped to assigned students)
+  app.get('/api/data/export/json', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const allowedIds = getScopedStudentIdsForTeacher(req.authUser!, false);
+    const scopedStudentsMap: Record<string, StudentStateRecord> = {};
+    for (const [id, rec] of Object.entries(studentRecords)) {
+      if (allowedIds.has(id)) scopedStudentsMap[id] = rec;
+    }
+    const scopedAttempts = collectedAttempts.filter((a) => allowedIds.has(a.studentId));
+    const scopedEvents = collectedEvents.filter((e) => allowedIds.has(e.studentId));
+
     res.setHeader('Content-Type', 'application/json');
     res.setHeader(
       'Content-Disposition',
@@ -2000,15 +3260,18 @@ async function startServer() {
       exportedAt: new Date().toISOString(),
       service: 'Numeracy GPS Analytics & Data Pipeline',
       dataset: {
-        students: studentRecords,
-        questionAttempts: collectedAttempts,
-        telemetryEvents: collectedEvents,
+        students: scopedStudentsMap,
+        questionAttempts: scopedAttempts,
+        telemetryEvents: scopedEvents,
       },
     });
   });
 
-  // 10. CSV Export Endpoint (Class Teacher ONLY)
-  app.get('/api/data/export/csv', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+  // 10. CSV Export Endpoint (Scoped to assigned students)
+  app.get('/api/data/export/csv', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const allowedIds = getScopedStudentIdsForTeacher(req.authUser!, false);
+    const scopedAttempts = collectedAttempts.filter((a) => allowedIds.has(a.studentId));
+
     const headers = [
       'AttemptID',
       'Timestamp',
@@ -2025,7 +3288,7 @@ async function startServer() {
       'TimeSpentMs',
     ];
 
-    const rows = collectedAttempts.map((a) => [
+    const rows = scopedAttempts.map((a) => [
       a.id,
       `"${a.timestamp}"`,
       `"${a.studentId}"`,
@@ -2051,8 +3314,8 @@ async function startServer() {
     return res.send(csvContent);
   });
 
-  // 11. Clear Data / Reset (Class Teacher ONLY)
-  app.post('/api/data/clear', requireRole('TEACHER'), (_req: AuthedRequest, res: Response) => {
+  // 11. Clear Data / Reset (Authorized Administrator ONLY)
+  app.post('/api/data/clear', requireAdminTeacher, (_req: AuthedRequest, res: Response) => {
     collectedEvents.length = 0;
     collectedAttempts.length = 0;
     persistAppData();
@@ -2068,16 +3331,22 @@ async function startServer() {
   });
 
   app.get('/api/teacher/cheers', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const studentIdFilter =
       typeof req.query.studentId === 'string' && req.query.studentId.trim()
         ? req.query.studentId.trim()
         : undefined;
-    const cheers = cheersStore.listByTeacher(req.authUser!.id, studentIdFilter);
+    if (studentIdFilter && !canTeacherAccessStudent(caller, studentIdFilter)) {
+      return res.status(403).json({ error: 'Access denied. Student is not assigned to you.' });
+    }
+    const assignedIds = new Set(authStore.getAssignedStudentIdsForTeacher(caller.id));
+    const cheers = cheersStore
+      .listByTeacher(caller.id, studentIdFilter)
+      .filter((c) => isAdminUser(caller) || assignedIds.has(c.studentId));
     return res.json({ cheers });
   });
 
   app.post('/api/teacher/cheers', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
-    // Defense-in-depth: ensure teacher account is active and never trust client teacherId/teacherName
     const teacher = authStore.getUserById(req.authUser!.id);
     if (!teacher || teacher.role !== 'TEACHER' || teacher.status !== 'ACTIVE') {
       return res.status(403).json({ error: 'Only active Class Teachers can send cheers.' });
@@ -2091,6 +3360,12 @@ async function startServer() {
     const student = authStore.getUserById(studentId);
     if (!student || student.role !== 'STUDENT' || student.status !== 'ACTIVE') {
       return res.status(404).json({ error: 'Selected student account was not found or is inactive.' });
+    }
+
+    if (!canTeacherAccessStudent(req.authUser!, student.id)) {
+      return res.status(403).json({
+        error: 'Access denied. You can only send cheers to students assigned to you.',
+      });
     }
 
     const presetId = typeof req.body?.presetId === 'string' ? req.body.presetId.trim() : undefined;
@@ -2286,7 +3561,12 @@ async function startServer() {
       const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
       const nowMs = Date.now();
 
-      const allStudents = authStore.listStudents().filter((s) => s.status === 'ACTIVE');
+      const caller = req.authUser!;
+      const allStudents = authStore
+        .getAssignedStudentsForTeacher(caller.id)
+        .filter((s) => s.status === 'ACTIVE');
+      const assignedIds = new Set(allStudents.map((s) => s.id));
+      const rankMap = computeClassRankingMap();
 
       const items = allStudents.map((stu) => {
         const summary = computeStudentSummary(stu);
@@ -2327,6 +3607,10 @@ async function startServer() {
           name: stu.name,
           email: stu.email,
           grade: summary.grade,
+          section: summary.section || '',
+          assignedTeacherName: summary.assignedTeacherName || '',
+          parents: summary.parents || [],
+          classRank: rankMap.get(stu.id) || null,
           sessionId: latestLogin?.sessionId || null,
           sessionStatus,
           loginAt: latestLogin?.timestamp || null,
@@ -2374,7 +3658,7 @@ async function startServer() {
           interrupted: items.filter((i) => i.sessionStatus === 'INTERRUPTED').length,
           offline: items.filter((i) => i.sessionStatus === 'OFFLINE' || i.sessionStatus === 'ENDED').length,
           inactiveRecently: items.filter((i) => i.isInactiveRecently).length,
-          totalActivities: collectedEvents.length,
+          totalActivities: collectedEvents.filter((e) => assignedIds.has(e.studentId)).length,
         },
         students: filtered,
       });
@@ -2385,24 +3669,39 @@ async function startServer() {
     '/api/teacher/monitoring/students/:studentId',
     requireRole('TEACHER'),
     (req: AuthedRequest, res: Response) => {
+      const caller = req.authUser!;
       const studentId = typeof req.params.studentId === 'string' ? req.params.studentId.trim() : '';
       const stuUser = authStore.getUserById(studentId);
       if (!stuUser || stuUser.role !== 'STUDENT') {
         return res.status(404).json({ error: 'Student not found.' });
       }
+      if (!canTeacherAccessStudent(caller, studentId)) {
+        return res.status(403).json({
+          error: 'Access denied. You can only monitor students assigned to you.',
+        });
+      }
 
       const summary = computeStudentSummary({
         id: stuUser.id,
+        firebaseUid: stuUser.firebaseUid,
         name: stuUser.name,
         email: stuUser.email,
+        photoURL: stuUser.photoURL,
         role: stuUser.role,
         status: stuUser.status,
         grade: stuUser.grade,
+        section: stuUser.section,
         language: stuUser.language,
+        assignedTeacherId: stuUser.assignedTeacherId,
+        assignedTeacherUid: stuUser.assignedTeacherUid,
+        assignedTeacherName: stuUser.assignedTeacherName,
         linkedStudentIds: stuUser.linkedStudentIds,
         createdAt: stuUser.createdAt,
         updatedAt: stuUser.updatedAt,
       });
+      const rankMap = computeClassRankingMap();
+      const studentRank = rankMap.get(studentId) || null;
+      const sentCheers = cheersStore.listByTeacher(caller.id, studentId);
 
       const loginHistory = loginActivityStore.getRecordsForStudent(studentId, 50);
       const events = collectedEvents.filter((e) => e.studentId === studentId).slice(0, 200);
@@ -2515,6 +3814,11 @@ async function startServer() {
           name: stuUser.name,
           email: stuUser.email,
           grade: summary.grade,
+          section: summary.section,
+          assignedTeacherName: summary.assignedTeacherName,
+          parents: summary.parents,
+          classRank: studentRank,
+          cheersSentCount: sentCheers.length,
           sessionStatus: latestLogin?.sessionStatus || 'OFFLINE',
           lastActiveAt: latestLogin?.lastActiveAt || lastConfirmedActivityAt || stuUser.updatedAt,
           lastConfirmedActivityAt,
@@ -2530,6 +3834,7 @@ async function startServer() {
         },
         loginHistory,
         quizResults: attempts.slice(0, 50),
+        cheersSent: sentCheers.slice(0, 20),
         progressOverTime,
         timeline: timeline.slice(0, 200),
       });

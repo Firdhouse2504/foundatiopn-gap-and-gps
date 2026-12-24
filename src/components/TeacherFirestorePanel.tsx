@@ -13,7 +13,11 @@ import {
 } from '../services/firestoreService';
 import { soundService } from '../services/soundService';
 
-export const TeacherFirestorePanel: React.FC = () => {
+interface TeacherFirestorePanelProps {
+  isAdmin?: boolean;
+}
+
+export const TeacherFirestorePanel: React.FC<TeacherFirestorePanelProps> = ({ isAdmin = false }) => {
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -30,11 +34,13 @@ export const TeacherFirestorePanel: React.FC = () => {
     bestClassStreak: 0,
   });
 
-  const loadFirestoreData = useCallback(async () => {
+  const loadFirestoreData = useCallback(async (activeUser?: User | null) => {
+    const userToUse = activeUser ?? fbUser;
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const data = await firestoreService.fetchClassroomDashboard();
+      const scopeUid = !isAdmin && userToUse?.uid ? userToUse.uid : undefined;
+      const data = await firestoreService.fetchClassroomDashboard(scopeUid);
       setStudents(data.students);
       setActivities(data.activities);
       setQuizAttempts(data.quizAttempts);
@@ -61,13 +67,13 @@ export const TeacherFirestorePanel: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [fbUser, isAdmin]);
 
   useEffect(() => {
     return onFirebaseAuthChange((user) => {
       setFbUser(user);
       if (user) {
-        void loadFirestoreData();
+        void loadFirestoreData(user);
       } else {
         setStudents([]);
         setActivities([]);

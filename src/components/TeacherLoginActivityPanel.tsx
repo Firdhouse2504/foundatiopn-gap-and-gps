@@ -9,9 +9,14 @@ import { soundService } from '../services/soundService';
 interface StudentLoginRecord {
   id: string;
   studentId: string;
+  firebaseUid?: string;
+  role?: 'STUDENT' | 'PARENT' | 'TEACHER';
   studentName: string;
   grade: string;
   email: string;
+  deviceType?: 'mobile' | 'tablet' | 'desktop';
+  browser?: string;
+  authProvider?: 'password' | 'google.com';
   loginDate: string;
   loginTime: string;
   timestamp: string;
@@ -600,34 +605,76 @@ export const TeacherLoginActivityPanel: React.FC = () => {
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-black text-slate-600 uppercase tracking-wider">
-                <th className="py-3 px-4">Student ID</th>
-                <th className="py-3 px-4">Student Name</th>
-                <th className="py-3 px-4">Class</th>
+                <th className="py-3 px-4">User / ID</th>
+                <th className="py-3 px-4">Name & Email</th>
+                <th className="py-3 px-4">Role / Class</th>
+                <th className="py-3 px-4">Device & Browser</th>
                 <th className="py-3 px-4">Date</th>
                 <th className="py-3 px-4">Time</th>
-                <th className="py-3 px-4">Login Status</th>
+                <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4">Sheet Sync</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {records.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400 text-xs sm:text-sm font-medium">
-                    No student login records found{searchQuery || dateFilter ? ' matching your filters' : ' yet'}. Records appear automatically whenever a student logs in successfully.
+                  <td colSpan={8} className="py-10 text-center text-slate-400 text-xs sm:text-sm font-medium">
+                    No login records found{searchQuery || dateFilter ? ' matching your filters' : ' yet'}. Records appear automatically whenever a user logs in successfully.
                   </td>
                 </tr>
               ) : (
-                records.map((rec) => (
+                records.map((rec) => {
+                  const recRole = rec.role || 'STUDENT';
+                  const deviceLabel =
+                    rec.deviceType === 'mobile'
+                      ? 'Mobile'
+                      : rec.deviceType === 'tablet'
+                      ? 'Tablet'
+                      : 'Desktop';
+                  const deviceIcon =
+                    rec.deviceType === 'mobile'
+                      ? 'smartphone'
+                      : rec.deviceType === 'tablet'
+                      ? 'tablet'
+                      : 'computer';
+                  return (
                   <tr key={rec.id} className="hover:bg-slate-50 transition-colors">
                     <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
-                      {rec.studentId}
+                      <p>{rec.studentId}</p>
+                      {rec.firebaseUid && (
+                        <p className="text-[10px] text-slate-400" title={rec.firebaseUid}>
+                          UID: {rec.firebaseUid.slice(0, 10)}…
+                        </p>
+                      )}
                     </td>
                     <td className="py-3 px-4">
                       <p className="font-bold text-slate-900">{rec.studentName}</p>
                       <p className="text-[11px] text-slate-500">{rec.email}</p>
                     </td>
-                    <td className="py-3 px-4 font-semibold text-slate-700 whitespace-nowrap">
-                      {rec.grade}
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          recRole === 'TEACHER'
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                            : recRole === 'PARENT'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-blue-50 text-blue-800 border-blue-200'
+                        }`}
+                      >
+                        {recRole === 'TEACHER' ? 'Teacher' : recRole === 'PARENT' ? 'Parent' : rec.grade}
+                      </span>
+                      <p className="text-[10px] text-slate-400 mt-0.5 font-semibold">
+                        {rec.authProvider === 'google.com' ? 'Google Sign-In' : 'Email Login'}
+                      </p>
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                        <span className="material-symbols-outlined text-sm text-slate-500">
+                          {deviceIcon}
+                        </span>
+                        <span>{deviceLabel}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">{rec.browser || 'Browser'}</p>
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                       {rec.loginDate}
@@ -642,6 +689,11 @@ export const TeacherLoginActivityPanel: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
+                      {recRole !== 'STUDENT' ? (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-slate-50 text-slate-500 border-slate-200">
+                          N/A
+                        </span>
+                      ) : (
                       <span
                         title={rec.sheetSyncError || undefined}
                         className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
@@ -658,9 +710,11 @@ export const TeacherLoginActivityPanel: React.FC = () => {
                           ? 'Retry Needed'
                           : 'Pending'}
                       </span>
+                      )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

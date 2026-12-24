@@ -8,14 +8,17 @@ import {
   collection,
   getDocs,
   query,
+  where,
   orderBy,
   limit,
   serverTimestamp,
   increment,
 } from 'firebase/firestore';
+import { User } from 'firebase/auth';
 import { db, auth, OperationType, handleFirestoreError } from './firebase';
 import { Student } from '../types';
 import { puzzleStreakService } from './puzzleStreakService';
+import { DeviceType } from './deviceInfo';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
@@ -64,6 +67,9 @@ export interface FirestoreStudentRecord {
   id: string;
   ownerId: string;
   studentId: string;
+  teacherUid?: string;
+  teacherName?: string;
+  section?: string;
   name: string;
   grade: 'Class 3' | 'Class 4' | 'Class 5';
   language: 'English' | 'Hindi';
@@ -87,6 +93,7 @@ export interface FirestoreStudentRecord {
 export interface FirestoreActivityRecord {
   id: string;
   ownerId: string;
+  teacherUid?: string;
   studentId: string;
   studentName: string;
   eventType: StudyEventType;
@@ -103,6 +110,7 @@ export interface FirestoreActivityRecord {
 export interface FirestoreQuizAttemptRecord {
   id: string;
   ownerId: string;
+  teacherUid?: string;
   studentId: string;
   studentName: string;
   skillId: string;
@@ -332,6 +340,7 @@ class FirestoreService {
     isCorrect?: boolean;
     creditsAwarded?: number;
     currentStreak?: number;
+    teacherUid?: string;
   }): Promise<void> {
     const uid = this.isReadyForWrites();
     if (!uid) return;
@@ -347,6 +356,9 @@ class FirestoreService {
       createdAt: serverTimestamp(),
     };
 
+    if (params.teacherUid && ID_PATTERN.test(params.teacherUid)) {
+      payload.teacherUid = params.teacherUid;
+    }
     if (params.skillId) {
       payload.skillId = clampString(params.skillId, 64);
     }
@@ -382,12 +394,13 @@ class FirestoreService {
     scoreChange: number;
     creditsAwarded: number;
     timeSpentMs?: number;
+    teacherUid?: string;
   }): Promise<void> {
     const uid = this.isReadyForWrites();
     if (!uid) return;
 
     const path = 'quizAttempts';
-    const payload = {
+    const payload: Record<string, any> = {
       ownerId: uid,
       studentId: sanitizeId(params.student.id, uid),
       studentName: clampString(params.student.name, 100, 'Learner'),
@@ -402,6 +415,9 @@ class FirestoreService {
       timeSpentMs: clampNumber(params.timeSpentMs ?? 0, 0, 3600000),
       createdAt: serverTimestamp(),
     };
+    if (params.teacherUid && ID_PATTERN.test(params.teacherUid)) {
+      payload.teacherUid = params.teacherUid;
+    }
 
     try {
       await addDoc(collection(db, path), payload);
@@ -419,7 +435,7 @@ class FirestoreService {
   // TEACHER MONITORING QUERIES (FIRESTORE)
   // ==========================================
 
-  public async fetchClassroomDashboard(): Promise<{
+  public async fetchClassroomDashboard(scopeTeacherUid?: string): Promise<{
     students: FirestoreStudentRecord[];
     activities: FirestoreActivityRecord[];
     quizAttempts: FirestoreQuizAttemptRecord[];
@@ -444,16 +460,43 @@ class FirestoreService {
       };
     }
 
+    const useTeacherScope = Boolean(scopeTeacherUid && ID_PATTERN.test(scopeTeacherUid));
+
+    const studentsQuery = useTeacherScope
+      ? query(
+          collection(db, 'students'),
+          where('teacherUid', '==', scopeTeacherUid),
+          orderBy('updatedAt', 'desc'),
+          limit(100)
+        )
+      : query(collection(db, 'students'), orderBy('updatedAt', 'desc'), limit(100));
+
+    const activitiesQuery = useTeacherScope
+      ? query(
+          collection(db, 'studyActivities'),
+          where('teacherUid', '==', scopeTeacherUid),
+          orderBy('createdAt', 'desc'),
+          limit(50)
+        )
+      : query(collection(db, 'studyActivities'), orderBy('createdAt', 'desc'), limit(50));
+
+    const attemptsQuery = useTeacherScope
+      ? query(
+          collection(db, 'quizAttempts'),
+          where('teacherUid', '==', scopeTeacherUid),
+          orderBy('createdAt', 'desc'),
+          limit(50)
+        )
+      : query(collection(db, 'quizAttempts'), orderBy('createdAt', 'desc'), limit(50));
+
     const [studentsSnap, activitiesSnap, attemptsSnap] = await Promise.all([
-      getDocs(query(collection(db, 'students'), orderBy('updatedAt', 'desc'), limit(100))).catch(
-        (err) => handleFirestoreError(err, OperationType.LIST, 'students')
+      getDocs(studentsQuery).catch((err) => handleFirestoreError(err, OperationType.LIST, 'students')),
+      getDocs(activitiesQuery).catch((err) =>
+        handleFirestoreError(err, OperationType.LIST, 'studyActivities')
       ),
-      getDocs(
-        query(collection(db, 'studyActivities'), orderBy('createdAt', 'desc'), limit(50))
-      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'studyActivities')),
-      getDocs(
-        query(collection(db, 'quizAttempts'), orderBy('createdAt', 'desc'), limit(50))
-      ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'quizAttempts')),
+      getDocs(attemptsQuery).catch((err) =>
+        handleFirestoreError(err, OperationType.LIST, 'quizAttempts')
+      ),
     ]);
 
     const students = studentsSnap.docs.map((d) => ({
@@ -488,6 +531,289 @@ class FirestoreService {
       totalPuzzlesSolved,
       bestClassStreak,
     };
+  }
+  // ==========================================
+  // AUTHENTICATED USER & LOGIN ACTIVITY (FIRESTORE)
+  // ==========================================
+
+  /**
+   * Create or update `/users/{uid}` linked strictly to Firebase Auth UID.
+   * Never stores passwords, ID tokens, or OAuth access tokens.
+   */
+  public async syncAuthenticatedUser(
+    fbUser: User,
+    appUser: {
+      name: string;
+      role: 'STUDENT' | 'PARENT' | 'TEACHER';
+      status: 'ACTIVE' | 'PENDING' | 'REJECTED';
+      photoURL?: string;
+    },
+    authProvider: 'google.com' | 'password' = 'google.com'
+  ): Promise<void> {
+    if (!fbUser || !fbUser.uid || !fbUser.email || !fbUser.emailVerified) return;
+    if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) return;
+
+    const uid = fbUser.uid;
+    const ref = doc(db, 'users', uid);
+    const rawPhoto = appUser.photoURL || fbUser.photoURL || '';
+    const safePhoto =
+      typeof rawPhoto === 'string' && rawPhoto.startsWith('https://')
+        ? rawPhoto.slice(0, 512)
+        : '';
+    const safeName = clampString(appUser.name || fbUser.displayName, 100, 'User');
+
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        // Match firestore.rules role/accountStatus invariants strictly
+        const createStatus =
+          appUser.role === 'STUDENT'
+            ? 'ACTIVE'
+            : appUser.role === 'TEACHER'
+            ? 'ACTIVE'
+            : 'PENDING';
+
+        await setDoc(ref, {
+          uid,
+          name: safeName,
+          email: fbUser.email,
+          photoURL: safePhoto,
+          role: appUser.role,
+          authProvider,
+          loginStatus: 'Online',
+          accountStatus: createStatus,
+          createdAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const existingData = snap.data() || {};
+        if (existingData.uid && existingData.uid !== uid) return;
+        await updateDoc(ref, {
+          name: safeName,
+          photoURL: safePhoto,
+          authProvider,
+          loginStatus: 'Online',
+          lastLoginAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Server auth store remains authoritative; skip silently if Firestore rules deny (e.g. non-bootstrapped teacher)
+      return;
+    }
+  }
+
+  public async markUserOffline(uid?: string | null): Promise<void> {
+    const activeUid = uid || auth.currentUser?.uid;
+    if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return;
+    try {
+      await updateDoc(doc(db, 'users', activeUid), {
+        loginStatus: 'Offline',
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      return;
+    }
+  }
+
+  /**
+   * Append an immutable login & device record to `/loginLogs` (Teacher monitoring only).
+   * Never collects passwords, access tokens, or raw fingerprints.
+   */
+  public async logLoginActivity(params: {
+    fbUser: User;
+    role: 'STUDENT' | 'PARENT' | 'TEACHER';
+    name: string;
+    deviceType: DeviceType;
+    browser: string;
+    authProvider: 'google.com' | 'password';
+    teacherUid?: string;
+  }): Promise<void> {
+    const { fbUser } = params;
+    if (!fbUser || !fbUser.uid || !fbUser.email || !fbUser.emailVerified) return;
+    if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) return;
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const loginDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const loginTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    const payload: Record<string, any> = {
+      uid: fbUser.uid,
+      name: clampString(params.name || fbUser.displayName, 100, 'User'),
+      email: fbUser.email,
+      role: params.role,
+      deviceType: params.deviceType,
+      browser: clampString(params.browser, 80, 'Browser'),
+      loginStatus: 'Successful',
+      authProvider: params.authProvider,
+      loginDate,
+      loginTime,
+      createdAt: serverTimestamp(),
+    };
+    if (params.teacherUid && ID_PATTERN.test(params.teacherUid)) {
+      payload.teacherUid = params.teacherUid;
+    }
+
+    try {
+      await addDoc(collection(db, 'loginLogs'), payload);
+    } catch {
+      // Backend login_activity.json + Google Sheets remain active even if Firestore denies
+      return;
+    }
+  }
+
+  /**
+   * Best-effort admin sync for `/teacherAssignments/{studentUid}` and matching
+   * student/user/parentStudentLinks fields in Firestore. Server auth store remains authoritative.
+   */
+  public async syncTeacherAssignment(params: {
+    studentUid: string;
+    teacherUid: string;
+    studentName: string;
+    teacherName: string;
+    grade: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+  }): Promise<void> {
+    const adminUid = this.isReadyForWrites();
+    if (!adminUid) return;
+    if (!ID_PATTERN.test(params.studentUid) || !ID_PATTERN.test(params.teacherUid)) return;
+
+    const safeSection = clampString(params.section, 12, '');
+    const safeGrade =
+      params.grade === 'Class 3' || params.grade === 'Class 4' || params.grade === 'Class 5'
+        ? params.grade
+        : 'Class 5';
+
+    try {
+      const assignRef = doc(db, 'teacherAssignments', params.studentUid);
+      const snap = await getDoc(assignRef);
+      if (!snap.exists()) {
+        await setDoc(assignRef, {
+          studentUid: params.studentUid,
+          teacherUid: params.teacherUid,
+          studentName: clampString(params.studentName, 100, 'Student'),
+          teacherName: clampString(params.teacherName, 100, 'Teacher'),
+          grade: safeGrade,
+          section: safeSection,
+          assignedBy: adminUid,
+          assignedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(assignRef, {
+          teacherUid: params.teacherUid,
+          teacherName: clampString(params.teacherName, 100, 'Teacher'),
+          studentName: clampString(params.studentName, 100, 'Student'),
+          grade: safeGrade,
+          section: safeSection,
+          assignedBy: adminUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Mirror allowed admin fields onto users/{studentUid} and students/{studentUid}
+      await Promise.allSettled([
+        updateDoc(doc(db, 'users', params.studentUid), {
+          assignedTeacherUid: params.teacherUid,
+          assignedTeacherName: clampString(params.teacherName, 100, 'Teacher'),
+          section: safeSection,
+          updatedAt: serverTimestamp(),
+        }),
+        updateDoc(doc(db, 'students', params.studentUid), {
+          teacherUid: params.teacherUid,
+          teacherName: clampString(params.teacherName, 100, 'Teacher'),
+          section: safeSection,
+          updatedAt: serverTimestamp(),
+        }),
+      ]);
+
+      // Cascade transfer to existing parentStudentLinks for this student
+      const linksSnap = await getDocs(
+        query(
+          collection(db, 'parentStudentLinks'),
+          where('studentUid', '==', params.studentUid),
+          limit(50)
+        )
+      ).catch(() => null);
+      if (linksSnap && !linksSnap.empty) {
+        await Promise.allSettled(
+          linksSnap.docs.map((linkDoc) =>
+            updateDoc(linkDoc.ref, {
+              teacherUid: params.teacherUid,
+              teacherName: clampString(params.teacherName, 100, 'Teacher'),
+              studentName: clampString(params.studentName, 100, 'Student'),
+              grade: safeGrade,
+              section: safeSection,
+              linkedBy: adminUid,
+              updatedAt: serverTimestamp(),
+            })
+          )
+        );
+      }
+    } catch {
+      return;
+    }
+  }
+
+  /**
+   * Best-effort sync for deterministic `/parentStudentLinks/{parentUid}_{studentUid}`.
+   */
+  public async syncParentStudentLink(params: {
+    parentUid: string;
+    studentUid: string;
+    teacherUid?: string;
+    parentName: string;
+    studentName: string;
+    teacherName?: string;
+    grade: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+  }): Promise<void> {
+    const actorUid = this.isReadyForWrites();
+    if (!actorUid) return;
+    if (!ID_PATTERN.test(params.parentUid) || !ID_PATTERN.test(params.studentUid)) return;
+
+    const linkId = `${params.parentUid}_${params.studentUid}`;
+    const safeTeacherUid =
+      params.teacherUid && ID_PATTERN.test(params.teacherUid) ? params.teacherUid : '';
+    const safeGrade =
+      params.grade === 'Class 3' || params.grade === 'Class 4' || params.grade === 'Class 5'
+        ? params.grade
+        : 'Class 5';
+
+    try {
+      const linkRef = doc(db, 'parentStudentLinks', linkId);
+      const snap = await getDoc(linkRef);
+      if (!snap.exists()) {
+        await setDoc(linkRef, {
+          parentUid: params.parentUid,
+          studentUid: params.studentUid,
+          teacherUid: safeTeacherUid,
+          parentName: clampString(params.parentName, 100, 'Parent'),
+          studentName: clampString(params.studentName, 100, 'Student'),
+          teacherName: clampString(params.teacherName, 100, ''),
+          grade: safeGrade,
+          section: clampString(params.section, 12, ''),
+          linkedBy: actorUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(linkRef, {
+          teacherUid: safeTeacherUid,
+          teacherName: clampString(params.teacherName, 100, ''),
+          parentName: clampString(params.parentName, 100, 'Parent'),
+          studentName: clampString(params.studentName, 100, 'Student'),
+          grade: safeGrade,
+          section: clampString(params.section, 12, ''),
+          linkedBy: actorUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      return;
+    }
   }
 }
 

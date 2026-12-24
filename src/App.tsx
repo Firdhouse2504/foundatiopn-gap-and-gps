@@ -4,6 +4,7 @@ import { storageService } from './services/storageService';
 import { firestoreService } from './services/firestoreService';
 import { activityQueueService } from './services/activityQueueService';
 import { soundService } from './services/soundService';
+import { signOutFirebase, getFirebaseUser } from './services/firebase';
 import {
   authService,
   AuthUser,
@@ -401,6 +402,13 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const fbUser = getFirebaseUser();
+    if (fbUser) {
+      await firestoreService.markUserOffline(fbUser.uid);
+      await signOutFirebase().catch(() => {
+        // Non-blocking Firebase sign-out cleanup
+      });
+    }
     await authService.logout();
     setAuthUser(null);
     setAccessDeniedNotice(null);
@@ -596,6 +604,7 @@ export default function App() {
                   {currentTab === 'HOME' && (
                     <HomeView
                       student={student}
+                      authUser={authUser}
                       onNavigateTab={(tab) => setCurrentTab(tab)}
                       onStartSkillLesson={(skillId) => {
                         handleUpdateStudent({ ...student, activeSkillId: skillId });
@@ -648,6 +657,7 @@ export default function App() {
                   {currentTab === 'PROFILE' && (
                     <ProfileView
                       student={student}
+                      authUser={authUser}
                       onResetDemo={handleResetStudentProgress}
                       onLogout={handleLogout}
                       onToggleLanguage={handleLanguageChange}

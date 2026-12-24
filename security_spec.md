@@ -20,3 +20,17 @@
 10. **Mutating Append-Only Quiz Attempt:** Student calls `update` or `delete` on `/quizAttempts/{id}` -> DENIED.
 11. **Self-Promoting to Teacher:** Student creates `/teachers/{uid}` -> DENIED (`isTeacher()` required).
 12. **Unverified Email Admin Spoof:** Unverified token claiming `firdhouse.j0406@gmail.com` with `email_verified: false` -> DENIED.
+13. **Self-Role Escalation on `/users/{uid}` Create or Update:** User creates `/users/{uid}` with `role: "TEACHER"` (without being an authorized teacher) or updates `role` from `"STUDENT"` to `"TEACHER"` -> DENIED.
+14. **PII Cross-User Read on `/users/{uid}`:** Student A calls `get` on `/users/userB` or `list` on `/users` -> DENIED.
+15. **Non-Teacher Read on `/loginLogs`:** Student or Parent calls `get` or `list` on `/loginLogs` -> DENIED.
+16. **Mutating Immutable Login Log:** Any client calls `update` or `delete` on `/loginLogs/{logId}` -> DENIED.
+17. **Password or Token Shadow Field Injection:** Client includes `password`, `accessToken`, or `idToken` on `/users/{uid}` or `/loginLogs/{logId}` -> DENIED (`hasOnly`).
+18. **Student/Parent Self-Assigning Teacher:** Student updates `students/{uid}` or `users/{uid}` setting `teacherUid` / `assignedTeacherUid`, or writes `/teacherAssignments/{uid}` -> DENIED (`isAdmin()` required).
+19. **Cross-Teacher Student Read/Scrape:** Teacher A reads `/students/{studentOfTeacherB}`, `/teacherAssignments/{studentOfTeacherB}`, `/studyActivities`, `/quizAttempts`, or `/loginLogs` belonging to Teacher B -> DENIED (strict `teacherUid == request.auth.uid` or `isAdmin()`).
+20. **Cross-Teacher Assignment Hijack:** Teacher A attempts to update `/teacherAssignments/{studentOfTeacherB}` to steal a student -> DENIED (`isAdmin()` required for all assignment writes).
+21. **Parent Accessing Unlinked Student:** Parent A reads `/students/{otherStudentUid}` or `/parentStudentLinks/{parentB}_{otherStudentUid}` -> DENIED (deterministic `parentUid + '_' + studentUid` existence check).
+22. **Duplicate Parent-Student Link:** Creating a second link document with a random docId instead of `{parentUid}_{studentUid}` -> DENIED (`linkId == incoming().parentUid + '_' + incoming().studentUid`).
+23. **Parent Manually Choosing Different Teacher:** Creating or updating `/parentStudentLinks/{id}` with a `teacherUid` that does not match `teacherAssignments/{studentUid}.teacherUid` -> DENIED.
+24. **Spoofed Teacher UID on Activity/Quiz/Login Log:** Student creates `/studyActivities`, `/quizAttempts`, or `/loginLogs` with a fake `teacherUid` pointing to Teacher B -> DENIED (must match `teacherAssignments/{uid}.teacherUid`).
+25. **Non-Admin Promoting Self or Others to Admin Teacher:** Teacher A writes `/teachers/{uid}` with `isAdmin: true` -> DENIED (`isBootstrappedTeacher()` required).
+

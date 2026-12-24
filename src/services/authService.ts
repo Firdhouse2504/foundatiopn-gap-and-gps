@@ -1,20 +1,89 @@
+import { getClientDeviceInfo } from './deviceInfo';
+
 export type AccountRole = 'STUDENT' | 'PARENT' | 'TEACHER';
 export type AccountStatus = 'ACTIVE' | 'PENDING' | 'REJECTED';
 
+export interface ParentChildTeacherMapping {
+  studentId: string;
+  studentUid?: string;
+  studentName: string;
+  grade?: 'Class 3' | 'Class 4' | 'Class 5';
+  section?: string;
+  teacherId: string | null;
+  teacherUid?: string;
+  teacherName?: string;
+  linkedAt: string;
+  updatedAt: string;
+}
+
 export interface AuthUser {
   id: string;
+  firebaseUid?: string;
+  username?: string;
   name: string;
   email: string;
+  photoURL?: string;
+  authProvider?: 'password' | 'google.com';
+  emailVerified?: boolean;
+  registrationStatus?: 'INVITED' | 'PENDING_VERIFICATION' | 'ACTIVE' | 'REVOKED';
+  inviteId?: string;
   role: AccountRole;
   status: AccountStatus;
+  isAdmin?: boolean;
   grade?: 'Class 3' | 'Class 4' | 'Class 5';
+  section?: string;
   language?: 'English' | 'Hindi';
+  assignedTeacherId?: string;
+  assignedTeacherUid?: string;
+  assignedTeacherName?: string;
+  assignedTeacherAssignedAt?: string;
+  assignedTeacherAssignedBy?: string;
+  linkedParentIds?: string[];
+  linkedTeacherIds?: string[];
+  childTeacherMappings?: ParentChildTeacherMapping[];
   linkedStudentIds: string[];
   createdAt: string;
   updatedAt: string;
+  lastLoginAt?: string;
   approvedBy?: string;
   approvedAt?: string;
   rejectionReason?: string;
+}
+
+export interface AdminAssignmentsOverview {
+  teachers: AuthUser[];
+  students: AuthUser[];
+  parents: AuthUser[];
+  assignments: Array<{
+    studentId: string;
+    studentUid?: string;
+    studentName: string;
+    grade: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+    teacherId: string;
+    teacherUid?: string;
+    teacherName: string;
+    assignedAt: string;
+    assignedBy: string;
+    updatedAt: string;
+  }>;
+  parentLinks: Array<{
+    id: string;
+    parentId: string;
+    parentUid?: string;
+    parentName: string;
+    studentId: string;
+    studentUid?: string;
+    studentName: string;
+    teacherId: string | null;
+    teacherUid?: string;
+    teacherName?: string;
+    grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+    linkedAt: string;
+    linkedBy: string;
+    updatedAt: string;
+  }>;
 }
 
 export interface SetupStatus {
@@ -24,6 +93,61 @@ export interface SetupStatus {
     parent: boolean;
   };
   requiresSetupCode: boolean;
+}
+
+export type InviteRole = 'STUDENT' | 'PARENT';
+export type InviteStatus = 'UNUSED' | 'PENDING_VERIFICATION' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+
+export interface RegistrationInvite {
+  id: string;
+  slotGroupId: string;
+  code: string;
+  codePreview: string;
+  role: InviteRole;
+  teacherId: string;
+  teacherUid?: string;
+  teacherName: string;
+  studentName: string;
+  grade: 'Class 3' | 'Class 4' | 'Class 5';
+  section: string;
+  intendedName: string;
+  intendedEmail?: string;
+  linkedStudentId?: string;
+  status: InviteStatus;
+  expiresAt: string;
+  claimedByEmail?: string;
+  activatedAt?: string;
+  revokedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeacherClassCode {
+  id: string;
+  teacherId: string;
+  teacherUid?: string;
+  teacherName: string;
+  code: string;
+  grade: 'Class 3' | 'Class 4' | 'Class 5';
+  section: string;
+  isActive: boolean;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  deactivatedAt?: string;
+}
+
+export interface ValidatedInviteMeta {
+  id: string;
+  role: InviteRole;
+  isCommonCode?: boolean;
+  studentName: string;
+  intendedName: string;
+  grade: 'Class 3' | 'Class 4' | 'Class 5';
+  section: string;
+  teacherName: string;
+  expiresAt: string;
+  emailHint?: string;
 }
 
 export const ROLE_DASHBOARD_PATH: Record<AccountRole, string> = {
@@ -74,16 +198,27 @@ class AuthService {
   }
 
   public async login(params: {
-    email: string;
+    identifier?: string;
+    email?: string;
+    username?: string;
     password: string;
     expectedRole: AccountRole;
-  }): Promise<{ user: AuthUser; redirectTo: string }> {
+  }): Promise<{ user: AuthUser; redirectTo: string; emailVerificationRequired?: boolean }> {
+    const device = getClientDeviceInfo();
     const res = await authFetch('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        ...params,
+        identifier: params.identifier || params.email || params.username || '',
+        deviceType: device.deviceType,
+        browser: device.browser,
+      }),
     });
     if (!res.ok) {
-      throw new Error(res.data?.error || 'Login failed. Please check your credentials.');
+      const err: any = new Error(res.data?.error || 'Login failed. Please check your credentials.');
+      err.status = res.status;
+      err.emailVerificationRequired = Boolean(res.data?.emailVerificationRequired);
+      throw err;
     }
     return {
       user: res.data.user as AuthUser,
@@ -91,8 +226,47 @@ class AuthService {
     };
   }
 
+  public async loginWithGoogle(params: {
+    idToken: string;
+    expectedRole: AccountRole;
+    grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    language?: 'English' | 'Hindi';
+    inviteCode?: string;
+    studentEmail?: string;
+    childIdentifier?: string;
+  }): Promise<{
+    pendingApproval: boolean;
+    isNewAccount?: boolean;
+    message?: string;
+    user?: AuthUser;
+    redirectTo?: string;
+  }> {
+    const device = getClientDeviceInfo();
+    const res = await authFetch('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...params,
+        deviceType: device.deviceType,
+        browser: device.browser,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(res.data?.error || 'Google sign-in failed. Please try again.');
+    }
+    return {
+      pendingApproval: Boolean(res.data?.pendingApproval),
+      isNewAccount: Boolean(res.data?.isNewAccount),
+      message: res.data?.message,
+      user: res.data?.user as AuthUser | undefined,
+      redirectTo:
+        res.data?.redirectTo ||
+        (res.data?.user?.role ? ROLE_DASHBOARD_PATH[res.data.user.role as AccountRole] : undefined),
+    };
+  }
+
   public async register(params: {
     name: string;
+    username?: string;
     email: string;
     password: string;
     role: AccountRole;
@@ -100,6 +274,7 @@ class AuthService {
     language?: 'English' | 'Hindi';
     inviteCode?: string;
     studentEmail?: string;
+    childIdentifier?: string;
   }): Promise<{
     pendingApproval: boolean;
     message?: string;
@@ -197,6 +372,8 @@ class AuthService {
     password: string;
     role: AccountRole;
     grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+    assignedTeacherId?: string;
     language?: 'English' | 'Hindi';
   }): Promise<AuthUser> {
     const res = await authFetch('/api/auth/admin/create-user', {
@@ -205,6 +382,59 @@ class AuthService {
     });
     if (!res.ok) throw new Error(res.data?.error || 'Could not create account.');
     return res.data.user as AuthUser;
+  }
+
+  public async getAdminUsersWithMeta(): Promise<{ users: AuthUser[]; isAdmin: boolean }> {
+    const res = await authFetch('/api/auth/admin/users');
+    if (!res.ok) throw new Error(res.data?.error || 'Access denied.');
+    return {
+      users: (res.data?.users || []) as AuthUser[],
+      isAdmin: Boolean(res.data?.isAdmin),
+    };
+  }
+
+  public async getAdminAssignments(): Promise<AdminAssignmentsOverview> {
+    const res = await authFetch('/api/admin/assignments');
+    if (!res.ok) throw new Error(res.data?.error || 'Administrator access required.');
+    return res.data as AdminAssignmentsOverview;
+  }
+
+  public async assignStudentToTeacher(params: {
+    studentId: string;
+    teacherId: string;
+    section?: string;
+  }): Promise<{ student: AuthUser; assignment: any; updatedParentsCount: number }> {
+    const res = await authFetch('/api/admin/assign-student', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not assign student to teacher.');
+    return res.data;
+  }
+
+  public async transferStudentToTeacher(params: {
+    studentId: string;
+    teacherId: string;
+    section?: string;
+  }): Promise<{ student: AuthUser; assignment: any; updatedParentsCount: number }> {
+    const res = await authFetch('/api/admin/transfer-student', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not transfer student.');
+    return res.data;
+  }
+
+  public async getStudentMyTeacher(): Promise<{
+    assigned: boolean;
+    teacherName: string | null;
+    teacherUid: string | null;
+    grade: 'Class 3' | 'Class 4' | 'Class 5';
+    section: string | null;
+  }> {
+    const res = await authFetch('/api/student/my-teacher');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load assigned teacher.');
+    return res.data;
   }
 
   public async linkParentToStudent(parentId: string, studentEmailOrId: string): Promise<void> {
@@ -276,6 +506,205 @@ class AuthService {
         res.data?.message ||
         'Your request has been submitted for Class Teacher verification and approval.',
     };
+  }
+
+  // Teacher-controlled registration invitations & Firebase email/password auth
+  public async validateInviteCode(
+    code: string,
+    expectedRole?: InviteRole
+  ): Promise<ValidatedInviteMeta> {
+    const res = await authFetch('/api/auth/invitations/validate', {
+      method: 'POST',
+      body: JSON.stringify({ code, expectedRole }),
+    });
+    if (!res.ok || !res.data?.valid || !res.data?.invite) {
+      throw new Error(res.data?.error || 'Invalid registration code.');
+    }
+    return res.data.invite as ValidatedInviteMeta;
+  }
+
+  public async registerWithFirebase(params: {
+    idToken: string;
+    name: string;
+    username?: string;
+    role: AccountRole;
+    language?: 'English' | 'Hindi';
+    inviteCode?: string;
+    childIdentifier?: string;
+  }): Promise<{
+    emailVerificationRequired: boolean;
+    pendingApproval: boolean;
+    message?: string;
+    user?: AuthUser;
+    redirectTo?: string;
+  }> {
+    const res = await authFetch('/api/auth/firebase-register', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) {
+      throw new Error(res.data?.error || 'Could not complete registration.');
+    }
+    return {
+      emailVerificationRequired: Boolean(res.data?.emailVerificationRequired),
+      pendingApproval: Boolean(res.data?.pendingApproval),
+      message: res.data?.message,
+      user: res.data?.user as AuthUser | undefined,
+      redirectTo: res.data?.redirectTo,
+    };
+  }
+
+  public async loginWithFirebase(params: {
+    idToken: string;
+    expectedRole: AccountRole;
+  }): Promise<{
+    user?: AuthUser;
+    redirectTo?: string;
+    emailVerificationRequired?: boolean;
+  }> {
+    const device = getClientDeviceInfo();
+    const res = await authFetch('/api/auth/firebase-login', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...params,
+        deviceType: device.deviceType,
+        browser: device.browser,
+      }),
+    });
+    if (!res.ok) {
+      const err: any = new Error(res.data?.error || 'Sign-in failed.');
+      err.status = res.status;
+      err.emailVerificationRequired = Boolean(res.data?.emailVerificationRequired);
+      throw err;
+    }
+    return {
+      user: res.data.user as AuthUser,
+      redirectTo: res.data.redirectTo || ROLE_DASHBOARD_PATH[res.data.user.role as AccountRole],
+    };
+  }
+
+  public async listTeacherInvitations(): Promise<RegistrationInvite[]> {
+    const res = await authFetch('/api/teacher/invitations');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load invitations.');
+    return (res.data?.invitations || []) as RegistrationInvite[];
+  }
+
+  public async createTeacherInvitations(params: {
+    studentName?: string;
+    grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+    studentEmail?: string;
+    studentCustomCode?: string;
+    parentName?: string;
+    parentEmail?: string;
+    parentCustomCode?: string;
+    existingStudentId?: string;
+    customCode?: string;
+    ttlDays?: number;
+  }): Promise<{
+    studentInvite?: RegistrationInvite;
+    parentInvite?: RegistrationInvite | null;
+  }> {
+    const res = await authFetch('/api/teacher/invitations', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not generate registration code.');
+    return {
+      studentInvite: res.data?.studentInvite,
+      parentInvite: res.data?.parentInvite || null,
+    };
+  }
+
+  public async regenerateTeacherInvite(
+    inviteId: string,
+    ttlDays = 7
+  ): Promise<RegistrationInvite> {
+    const res = await authFetch(`/api/teacher/invitations/${encodeURIComponent(inviteId)}/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify({ ttlDays }),
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not regenerate code.');
+    return res.data.invite as RegistrationInvite;
+  }
+
+  public async revokeTeacherInvite(inviteId: string): Promise<RegistrationInvite> {
+    const res = await authFetch(`/api/teacher/invitations/${encodeURIComponent(inviteId)}/revoke`, {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(res.data?.error || 'Could not revoke code.');
+    return res.data.invite as RegistrationInvite;
+  }
+
+  public async getTeacherClassCode(): Promise<{
+    classCode: TeacherClassCode | null;
+    registeredStudentsCount: number;
+    registeredParentsCount: number;
+  }> {
+    const res = await authFetch('/api/teacher/class-code');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load class registration code.');
+    return {
+      classCode: (res.data?.classCode as TeacherClassCode) || null,
+      registeredStudentsCount: Number(res.data?.registeredStudentsCount) || 0,
+      registeredParentsCount: Number(res.data?.registeredParentsCount) || 0,
+    };
+  }
+
+  public async saveTeacherClassCode(params: {
+    grade: 'Class 3' | 'Class 4' | 'Class 5';
+    section: string;
+    customCode?: string;
+    regenerate?: boolean;
+  }): Promise<TeacherClassCode> {
+    const res = await authFetch('/api/teacher/class-code', {
+      method: 'PUT',
+      body: JSON.stringify(params),
+    });
+    if (!res.ok || !res.data?.classCode) {
+      throw new Error(res.data?.error || 'Could not save class registration code.');
+    }
+    return res.data.classCode as TeacherClassCode;
+  }
+
+  public async setTeacherClassCodeActive(isActive: boolean): Promise<TeacherClassCode> {
+    const res = await authFetch('/api/teacher/class-code/status', {
+      method: 'POST',
+      body: JSON.stringify({ isActive }),
+    });
+    if (!res.ok || !res.data?.classCode) {
+      throw new Error(res.data?.error || 'Could not update class code status.');
+    }
+    return res.data.classCode as TeacherClassCode;
+  }
+
+  public getStudentListCsvExportUrl(): string {
+    return '/api/teacher/students/export/csv';
+  }
+
+  public async exportStudentListToGoogleSheet(accessToken: string): Promise<{
+    success: boolean;
+    exportedCount: number;
+    tabName: string;
+    spreadsheetUrl?: string;
+    message: string;
+  }> {
+    const response = await fetch('/api/teacher/students/export/google-sheet', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...CSRF_HEADER,
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const err: any = new Error(data?.error || 'Could not export to Google Sheets.');
+      err.requiresGoogleAuth = Boolean(data?.requiresGoogleAuth);
+      err.connected = data?.connected;
+      throw err;
+    }
+    return data;
   }
 }
 

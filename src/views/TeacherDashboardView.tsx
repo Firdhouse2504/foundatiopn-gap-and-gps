@@ -7,6 +7,7 @@ import { TeacherFirestorePanel } from '../components/TeacherFirestorePanel';
 import { TeacherAccountApprovalsPanel } from '../components/TeacherAccountApprovalsPanel';
 import { TeacherActivityMonitoringPanel } from '../components/TeacherActivityMonitoringPanel';
 import { TeacherSendCheersPanel } from '../components/TeacherSendCheersPanel';
+import { TeacherStudentParentManagerPanel } from '../components/TeacherStudentParentManagerPanel';
 
 interface TeacherDashboardViewProps {
   student?: Student;
@@ -14,13 +15,38 @@ interface TeacherDashboardViewProps {
   onLogout: () => void;
 }
 
-type TeacherTab = 'OVERVIEW' | 'STUDENTS' | 'GAPS' | 'CHEERS' | 'LOGIN_ACTIVITY' | 'ACCOUNTS';
+type TeacherTab = 'OVERVIEW' | 'STUDENTS' | 'INVITES' | 'GAPS' | 'CHEERS' | 'LOGIN_ACTIVITY' | 'ACCOUNTS';
 
 interface StudentSummary {
   id: string;
+  firebaseUid?: string | null;
   name: string;
   email: string;
   grade: string;
+  section?: string;
+  accountStatus?: string;
+  authProvider?: string;
+  emailVerified?: boolean;
+  registrationStatus?: string;
+  parentRegistrationStatus?: string;
+  lastLoginAt?: string | null;
+  assignedTeacherId?: string;
+  assignedTeacherName?: string;
+  parents?: Array<{ id: string; name: string; email: string; status?: string; emailVerified?: boolean; registrationStatus?: string }>;
+  classRank?: {
+    rank: number;
+    totalStudentsInClass: number;
+    points: number;
+    isTied?: boolean;
+  } | null;
+  cheersSentCount?: number;
+  recentCheers?: Array<{
+    id: string;
+    emoji: string;
+    message: string;
+    createdAt: string;
+    isRead?: boolean;
+  }>;
   language: string;
   creditPoints: number;
   completedLessonsCount: number;
@@ -133,6 +159,8 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [studentSearch, setStudentSearch] = useState('');
+  const [classFilter, setClassFilter] = useState<string>('ALL');
+  const [sectionFilter, setSectionFilter] = useState<string>('ALL');
   const [selectedStudent, setSelectedStudent] = useState<StudentSummary | null>(null);
   const [gapSubjectFilter, setGapSubjectFilter] = useState<'ALL' | SubjectType>('ALL');
   const [showFirestoreDrawer, setShowFirestoreDrawer] = useState(false);
@@ -167,13 +195,21 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     englishAttemptsCount: 0,
   };
 
+  const availableSections = Array.from(
+    new Set(students.map((s) => (s.section || '').trim()).filter(Boolean))
+  ).sort();
+
   const filteredStudents = students.filter((s) => {
+    if (classFilter !== 'ALL' && s.grade !== classFilter) return false;
+    if (sectionFilter !== 'ALL' && (s.section || '').trim() !== sectionFilter) return false;
     const q = studentSearch.trim().toLowerCase();
     if (!q) return true;
     return (
       s.name.toLowerCase().includes(q) ||
       s.id.toLowerCase().includes(q) ||
+      (s.firebaseUid || '').toLowerCase().includes(q) ||
       s.grade.toLowerCase().includes(q) ||
+      (s.section || '').toLowerCase().includes(q) ||
       s.email.toLowerCase().includes(q)
     );
   });
@@ -189,6 +225,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   const tabs: Array<{ id: TeacherTab; label: string; icon: string }> = [
     { id: 'OVERVIEW', label: 'Class Overview', icon: 'dashboard' },
     { id: 'STUDENTS', label: 'Student Management', icon: 'groups' },
+    { id: 'INVITES', label: 'Student & Parent Account Management', icon: 'badge' },
     { id: 'GAPS', label: 'Learning Gap Analysis', icon: 'analytics' },
     { id: 'CHEERS', label: 'Send Cheers', icon: 'celebration' },
     { id: 'LOGIN_ACTIVITY', label: 'Student Activity Monitoring', icon: 'monitoring' },
@@ -205,13 +242,13 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
           </div>
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
-              Class Teacher Console
+              Class Teacher Console{authUser?.isAdmin ? ' • Administrator' : ''}
             </p>
             <h1 className="text-xl sm:text-2xl font-black tracking-tight">
               {authUser?.name ? `${authUser.name}` : 'Class Teacher Dashboard'}
             </h1>
             <p className="text-xs text-slate-300 font-medium">
-              Live classroom progress, learning gaps, login logs, and family approvals
+              Showing only students assigned to you • Progress, gaps, cheers, login logs, and parent details
             </p>
           </div>
         </div>
@@ -432,7 +469,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
             {showFirestoreDrawer && (
               <div className="p-5 pt-0 border-t border-slate-100">
                 <div className="pt-4">
-                  <TeacherFirestorePanel />
+                  <TeacherFirestorePanel isAdmin={Boolean(authUser?.isAdmin)} />
                 </div>
               </div>
             )}
@@ -443,26 +480,71 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
       {/* SECTION 2: STUDENT MANAGEMENT */}
       {activeTab === 'STUDENTS' && (
         <div className="space-y-5">
-          <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-black text-slate-900">
-                Registered Students ({filteredStudents.length})
-              </h2>
-              <p className="text-xs text-slate-500">
-                Click any student to open their individual progress profile.
-              </p>
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">
+                  Assigned Students ({filteredStudents.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Showing only students assigned to you. Click any row to open their full profile.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={authService.getStudentListCsvExportUrl()}
+                  download="my-student-list.csv"
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl transition-colors inline-flex items-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-base">download</span>
+                  <span>Download Student List</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('INVITES')}
+                  className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-base">person_add</span>
+                  <span>Add Student / Parent</span>
+                </button>
+              </div>
             </div>
-            <div className="relative w-full sm:w-72">
-              <span className="material-symbols-outlined text-slate-400 text-lg absolute left-3 top-1/2 -translate-y-1/2">
-                search
-              </span>
-              <input
-                type="text"
-                value={studentSearch}
-                onChange={(e) => setStudentSearch(e.target.value)}
-                placeholder="Search by name, ID, or class"
-                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <span className="material-symbols-outlined text-slate-400 text-lg absolute left-3 top-1/2 -translate-y-1/2">
+                  search
+                </span>
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Search by student name, UID, or email"
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <select
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700"
+              >
+                <option value="ALL">All Classes</option>
+                <option value="Class 3">Class 3</option>
+                <option value="Class 4">Class 4</option>
+                <option value="Class 5">Class 5</option>
+              </select>
+              <select
+                value={sectionFilter}
+                onChange={(e) => setSectionFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700"
+              >
+                <option value="ALL">All Sections</option>
+                {availableSections.map((sec) => (
+                  <option key={sec} value={sec}>
+                    Section {sec}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -472,21 +554,22 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
             ) : filteredStudents.length === 0 ? (
               <div className="p-10 text-center text-sm text-slate-500">
                 {students.length === 0
-                  ? 'No students are registered yet.'
-                  : 'No students matched your search.'}
+                  ? 'No students are assigned to you yet. Open "Student & Parent Account Management" to generate registration codes.'
+                  : 'No students matched your search or filter.'}
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs sm:text-sm">
+                <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
-                      <th className="py-3.5 px-5">Student</th>
-                      <th className="py-3.5 px-3">Class</th>
-                      <th className="py-3.5 px-3">Overall</th>
-                      <th className="py-3.5 px-3">Maths</th>
-                      <th className="py-3.5 px-3">English</th>
-                      <th className="py-3.5 px-3">Status</th>
-                      <th className="py-3.5 px-5 text-right">Profile</th>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[11px] uppercase tracking-wider">
+                      <th className="py-3.5 px-4">Student &amp; UID</th>
+                      <th className="py-3.5 px-3">Class &amp; Sec</th>
+                      <th className="py-3.5 px-3">Parent Details</th>
+                      <th className="py-3.5 px-3">Reg. / Verification</th>
+                      <th className="py-3.5 px-3">Parent Status</th>
+                      <th className="py-3.5 px-3">Last Login</th>
+                      <th className="py-3.5 px-3">Rank / Score</th>
+                      <th className="py-3.5 px-4 text-right">Profile</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -499,40 +582,62 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
                         }}
                         className="hover:bg-indigo-50/40 transition-colors cursor-pointer"
                       >
-                        <td className="py-3.5 px-5">
+                        <td className="py-3.5 px-4">
                           <p className="font-bold text-slate-900">{stu.name}</p>
-                          <p className="text-[11px] font-mono text-slate-400">{stu.id}</p>
+                          <p className="text-[11px] text-slate-500">{stu.email}</p>
+                          <p className="text-[10px] font-mono text-slate-400">
+                            UID: {stu.firebaseUid || stu.id}
+                          </p>
                         </td>
-                        <td className="py-3.5 px-3 text-slate-700 font-medium whitespace-nowrap">
+                        <td className="py-3.5 px-3 text-slate-700 font-semibold whitespace-nowrap">
                           {stu.grade}
+                          {stu.section ? ` - ${stu.section}` : ''}
                         </td>
-                        <td className="py-3.5 px-3 font-bold text-indigo-700">
-                          {stu.overallProgress}%
+                        <td className="py-3.5 px-3 text-slate-700 whitespace-nowrap">
+                          {stu.parents && stu.parents.length > 0 ? (
+                            <div>
+                              <p className="font-bold">{stu.parents[0].name}</p>
+                              <p className="text-[11px] text-slate-500">{stu.parents[0].email}</p>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Not linked</span>
+                          )}
                         </td>
-                        <td className="py-3.5 px-3 text-slate-700 font-semibold">
-                          {stu.mathProgress}%
-                        </td>
-                        <td className="py-3.5 px-3 text-slate-700 font-semibold">
-                          {stu.englishProgress}%
+                        <td className="py-3.5 px-3 whitespace-nowrap space-y-1">
+                          <div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                                stu.accountStatus === 'REJECTED'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : stu.registrationStatus === 'PENDING_VERIFICATION'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              {stu.registrationStatus || stu.accountStatus || 'ACTIVE'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] font-bold text-slate-500">
+                            {stu.emailVerified ? '✓ Email Verified' : '⏳ Verification Pending'}
+                          </p>
                         </td>
                         <td className="py-3.5 px-3 whitespace-nowrap">
-                          <span
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                              stu.needsSupport
-                                ? 'bg-amber-100 text-amber-900 border border-amber-200'
-                                : stu.isActive
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {stu.needsSupport
-                              ? 'Needs Support'
-                              : stu.isActive
-                              ? 'On Track'
-                              : 'Not Started'}
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                            {(stu.parentRegistrationStatus || 'NOT_INVITED').replace(/_/g, ' ')}
                           </span>
                         </td>
-                        <td className="py-3.5 px-5 text-right">
+                        <td className="py-3.5 px-3 text-slate-600 whitespace-nowrap font-medium">
+                          {stu.lastLoginAt ? formatDate(stu.lastLoginAt) : 'Never'}
+                        </td>
+                        <td className="py-3.5 px-3 whitespace-nowrap">
+                          <p className="font-bold text-amber-700">
+                            {stu.classRank ? `#${stu.classRank.rank}` : '—'} • {stu.overallProgress}%
+                          </p>
+                          <p className="text-[10px] text-slate-500">
+                            M: {stu.mathProgress}% • E: {stu.englishProgress}%
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <span className="text-xs font-bold text-indigo-600 hover:underline">
                             View →
                           </span>
@@ -545,6 +650,24 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* SECTION 2B: STUDENT & PARENT ACCOUNT MANAGEMENT (INVITATION CODES & EXPORTS) */}
+      {activeTab === 'INVITES' && (
+        <TeacherStudentParentManagerPanel
+          assignedStudents={students.map((s) => ({
+            id: s.id,
+            name: s.name,
+            email: s.email,
+            grade: s.grade,
+            section: s.section,
+            registrationStatus: s.registrationStatus,
+            emailVerified: s.emailVerified,
+            lastLoginAt: s.lastLoginAt,
+            parents: s.parents,
+          }))}
+          onRefreshDashboard={() => void loadDashboard()}
+        />
       )}
 
       {/* SECTION 3: LEARNING GAP ANALYSIS */}
@@ -686,7 +809,9 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
       {activeTab === 'LOGIN_ACTIVITY' && <TeacherActivityMonitoringPanel />}
 
       {/* SECTION 5: ACCOUNT MANAGEMENT */}
-      {activeTab === 'ACCOUNTS' && <TeacherAccountApprovalsPanel />}
+      {activeTab === 'ACCOUNTS' && (
+        <TeacherAccountApprovalsPanel isAdmin={Boolean(authUser?.isAdmin)} />
+      )}
 
       {/* Individual Student Profile Modal */}
       {selectedStudent && (
@@ -698,11 +823,27 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
                   <h3 className="text-2xl font-black text-slate-900">{selectedStudent.name}</h3>
                   <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-xs font-bold">
                     {selectedStudent.grade}
+                    {selectedStudent.section ? ` - Section ${selectedStudent.section}` : ''}
                   </span>
+                  {selectedStudent.classRank && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-xs font-bold">
+                      Rank #{selectedStudent.classRank.rank} / {selectedStudent.classRank.totalStudentsInClass}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  ID: <span className="font-mono">{selectedStudent.id}</span> • {selectedStudent.email}
+                  UID: <span className="font-mono">{selectedStudent.firebaseUid || selectedStudent.id}</span> • {selectedStudent.email}
                 </p>
+                <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                  Status: {selectedStudent.registrationStatus || selectedStudent.accountStatus || 'ACTIVE'} •{' '}
+                  {selectedStudent.emailVerified ? 'Email Verified' : 'Email Pending Verification'} •{' '}
+                  Last Login: {selectedStudent.lastLoginAt ? formatDate(selectedStudent.lastLoginAt) : 'Never'}
+                </p>
+                {selectedStudent.assignedTeacherName && (
+                  <p className="text-xs font-semibold text-indigo-700 mt-1">
+                    Assigned Teacher: {selectedStudent.assignedTeacherName}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -730,6 +871,30 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
                 <p className="text-[10px] font-bold uppercase text-slate-500">Logins</p>
                 <p className="text-xl font-black text-emerald-700">{selectedStudent.sessionCount}</p>
               </div>
+            </div>
+
+            {/* Linked Parent Details */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Linked Parent Details ({selectedStudent.parents?.length || 0})
+              </h4>
+              {!selectedStudent.parents || selectedStudent.parents.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border border-dashed border-slate-200">
+                  No parent account linked yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {selectedStudent.parents.map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs"
+                    >
+                      <p className="font-bold text-slate-900">{p.name}</p>
+                      <p className="text-slate-600">{p.email}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -803,7 +968,46 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
               )}
             </div>
 
-            <div className="flex justify-end">
+            {/* Recent Cheers Sent */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Cheers Sent by You ({selectedStudent.cheersSentCount ?? 0})
+              </h4>
+              {!selectedStudent.recentCheers || selectedStudent.recentCheers.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border border-dashed border-slate-200">
+                  No cheers sent to this student yet.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedStudent.recentCheers.map((c) => (
+                    <div
+                      key={c.id}
+                      className="px-3.5 py-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs flex items-center justify-between gap-2"
+                    >
+                      <span>
+                        <strong className="mr-1.5">{c.emoji}</strong>
+                        {c.message}
+                      </span>
+                      <span className="text-[10px] text-slate-500 whitespace-nowrap">
+                        {formatDate(c.createdAt)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedStudent(null);
+                  setActiveTab('LOGIN_ACTIVITY');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold cursor-pointer"
+              >
+                View Full Login &amp; Activity History →
+              </button>
               <button
                 type="button"
                 onClick={() => setSelectedStudent(null)}

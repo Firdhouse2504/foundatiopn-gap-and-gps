@@ -19,6 +19,10 @@ interface LinkedChildSummary {
   name: string;
   email: string;
   grade: string;
+  section?: string;
+  assignedTeacherId?: string;
+  assignedTeacherUid?: string;
+  assignedTeacherName?: string;
   language: string;
   creditPoints: number;
   completedLessonsCount: number;
@@ -440,7 +444,13 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
             </h1>
             <p className="text-xs text-slate-600 font-medium">
               {selectedChild
-                ? `Supporting ${selectedChild.name} • ${selectedChild.grade}`
+                ? `Supporting ${selectedChild.name} • ${selectedChild.grade}${
+                    selectedChild.section ? ` - ${selectedChild.section}` : ''
+                  }${
+                    selectedChild.assignedTeacherName
+                      ? ` • Class Teacher: ${selectedChild.assignedTeacherName}`
+                      : ''
+                  }`
                 : 'A calm space to stay connected with your child’s learning.'}
             </p>
           </div>
@@ -584,6 +594,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                     }`}
                   >
                     {child.grade}
+                    {child.section ? ` - ${child.section}` : ''}
                   </span>
                 </button>
               ))}
@@ -656,6 +667,15 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                     <h2 className="text-2xl font-black text-slate-900">{selectedChild.name}</h2>
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">
                       {selectedChild.grade}
+                      {selectedChild.section ? ` - Section ${selectedChild.section}` : ''}
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-bold inline-flex items-center gap-1">
+                      <span className="material-symbols-outlined text-sm">school</span>
+                      <span>
+                        {selectedChild.assignedTeacherName
+                          ? `Class Teacher: ${selectedChild.assignedTeacherName}`
+                          : 'Teacher assignment pending'}
+                      </span>
                     </span>
                   </div>
                   <p className="text-sm text-slate-600 font-medium">
