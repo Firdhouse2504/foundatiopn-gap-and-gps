@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolveDataDir } from './dataPaths';
 
 export type AccountRole = 'STUDENT' | 'PARENT' | 'TEACHER';
 export type AccountStatus = 'ACTIVE' | 'PENDING' | 'REJECTED';
@@ -161,7 +162,7 @@ interface AuthDatabaseSchema {
   parentStudentLinks: ParentStudentLinkRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = resolveDataDir();
 const DB_FILE = path.join(DATA_DIR, 'auth_store.json');
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 

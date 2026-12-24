@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolveDataDir } from './dataPaths';
 
 export interface CheerPreset {
   id: string;
@@ -50,7 +51,7 @@ interface CheersDatabase {
   cheers: CheerRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = resolveDataDir();
 const CHEERS_FILE = path.join(DATA_DIR, 'cheers.json');
 const MAX_MESSAGE_LENGTH = 280;
 

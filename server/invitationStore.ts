@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolveDataDir } from './dataPaths';
 
 export type InviteRole = 'STUDENT' | 'PARENT';
 export type InviteStatus = 'UNUSED' | 'PENDING_VERIFICATION' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
@@ -91,7 +92,7 @@ interface InviteDbSchema {
   teacherCodes: TeacherClassCodeRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = resolveDataDir();
 const INVITES_FILE = path.join(DATA_DIR, 'invitations.json');
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Unambiguous uppercase chars
 const DEFAULT_TTL_DAYS = 7;

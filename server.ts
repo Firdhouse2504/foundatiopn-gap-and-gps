@@ -1,7 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
+import { isServerlessRuntime, resolveDataDir } from './server/dataPaths';
 import {
   authStore,
   AccountRole,
@@ -81,7 +81,7 @@ interface StudentStateRecord {
 }
 
 // Persistent Store for Collected Learning Data (Starts empty — no sample data)
-const APP_DATA_DIR = path.resolve(process.cwd(), 'data');
+const APP_DATA_DIR = resolveDataDir();
 const APP_DATA_FILE = path.join(APP_DATA_DIR, 'app_data.json');
 
 interface AppDataSchema {
@@ -200,9 +200,13 @@ function verifyCsrf(req: Request): boolean {
   const origin = req.headers.origin;
   if (origin) {
     try {
-      const originHost = new URL(origin).host;
-      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
-      if (expectedHost && originHost === expectedHost) return true;
+      const originHost = new URL(origin).host.toLowerCase();
+      const rawExpectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+      const expectedHosts = rawExpectedHost
+        .split(',')
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+      if (expectedHosts.includes(originHost)) return true;
     } catch {
       return false;
     }
@@ -275,9 +279,13 @@ function getDashboardRouteForRole(role: AccountRole): string {
   return '/student';
 }
 
-async function startServer() {
+export interface CreateAppOptions {
+  mountFrontend?: boolean;
+}
+
+export async function createApp(options: CreateAppOptions = {}) {
+  const mountFrontend = options.mountFrontend ?? !isServerlessRuntime;
   const app = express();
-  const PORT = 3000;
   app.set('trust proxy', 1);
 
   // Middlewares
@@ -523,8 +531,13 @@ async function startServer() {
     } else if (user.firebaseUid) {
       // Verify password securely against Firebase Auth Identity Toolkit (never stores passwords/hashes)
       try {
-        const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-        const apiKey = String(JSON.parse(fs.readFileSync(cfgPath, 'utf-8'))?.apiKey || '').trim();
+        let apiKey = String(process.env.FIREBASE_API_KEY || '').trim();
+        if (!apiKey) {
+          const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+          if (fs.existsSync(cfgPath)) {
+            apiKey = String(JSON.parse(fs.readFileSync(cfgPath, 'utf-8'))?.apiKey || '').trim();
+          }
+        }
         if (!apiKey) {
           return res.status(401).json({ error: 'Invalid email, username, or password.' });
         }
@@ -3844,23 +3857,43 @@ async function startServer() {
   // ==========================================
   // VITE MIDDLEWARE & STATIC ASSET SERVING
   // ==========================================
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+  if (mountFrontend) {
+    if (process.env.NODE_ENV !== 'production') {
+      const viteModuleName = 'vite';
+      const { createServer: createViteServer } = await import(/* @vite-ignore */ viteModuleName);
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.join(process.cwd(), 'dist');
+      app.use(express.static(distPath));
+      app.get('*', (_req: Request, res: Response) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
   }
 
+  return app;
+}
+
+export async function startServer() {
+  const PORT = Number(process.env.PORT) || 3000;
+  const app = await createApp({ mountFrontend: true });
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Backend Data Collection Server] running on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+const entryBasename = process.argv[1] ? path.basename(process.argv[1]) : '';
+const isDirectServerEntry =
+  !isServerlessRuntime &&
+  process.env.FG_SKIP_SERVER_LISTEN !== '1' &&
+  (entryBasename === 'server.ts' ||
+    entryBasename === 'server.cjs' ||
+    entryBasename === 'server.js');
+
+if (isDirectServerEntry) {
+  startServer();
+}

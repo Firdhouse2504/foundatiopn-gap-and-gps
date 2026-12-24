@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolveDataDir } from './dataPaths';
 
 export type SheetSyncStatus = 'PENDING' | 'SYNCED' | 'FAILED';
 export type SessionStatus = 'ACTIVE' | 'OFFLINE' | 'INTERRUPTED' | 'ENDED';
@@ -70,7 +71,7 @@ export const LOGIN_SHEET_HEADERS = [
   'Login Status',
 ] as const;
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = resolveDataDir();
 const ACTIVITY_FILE = path.join(DATA_DIR, 'login_activity.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'login_sheets_config.json');
 const DEDUP_WINDOW_MS = 15_000; // Prevent duplicate rows on rapid repeat logins/retries

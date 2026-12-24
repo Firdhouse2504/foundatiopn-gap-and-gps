@@ -1,0 +1,35 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+  included_files = ["firebase-applet-config.json"]
+  external_node_modules = ["vite"]
+
+# Prevent the bundled Node server artifact inside dist/ from being publicly downloadable
+[[redirects]]
+  from = "/server.cjs"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/server.cjs.map"
+  to = "/404"
+  status = 404
+  force = true
+
+# Proxy all backend API requests to the Netlify serverless function
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+  force = true
+
+# Single-page application fallback for React Router routes
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
