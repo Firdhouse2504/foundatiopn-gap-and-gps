@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { resolveDataDir } from './dataPaths';
+import { isServerlessRuntime, resolveDataDir } from './dataPaths';
 
 export type AccountRole = 'STUDENT' | 'PARENT' | 'TEACHER';
 export type AccountStatus = 'ACTIVE' | 'PENDING' | 'REJECTED';
@@ -165,6 +165,104 @@ interface AuthDatabaseSchema {
 const DATA_DIR = resolveDataDir();
 const DB_FILE = path.join(DATA_DIR, 'auth_store.json');
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+interface SignedSessionPayload {
+  v: 2;
+  sid: string;
+  uid: string;
+  email: string;
+  username?: string;
+  name: string;
+  role: AccountRole;
+  status: AccountStatus;
+  grade?: 'Class 3' | 'Class 4' | 'Class 5';
+  section?: string;
+  language?: 'English' | 'Hindi';
+  firebaseUid?: string;
+  isAdmin?: boolean;
+  assignedTeacherId?: string;
+  assignedTeacherUid?: string;
+  assignedTeacherName?: string;
+  linkedStudentIds: string[];
+  iat: number;
+  exp: number;
+}
+
+function getSessionSigningSecret(): string {
+  const configured = String(process.env.SESSION_SECRET || '').trim();
+  return configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+}
+
+function hasPersistentSessionSecret(): boolean {
+  return String(process.env.SESSION_SECRET || '').trim().length >= 16;
+}
+
+function signSessionPayload(payload: SignedSessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(`v2.${encoded}`)
+    .digest('base64url');
+  return `v2.${encoded}.${sig}`;
+}
+
+function verifySignedSessionToken(rawToken: string): SignedSessionPayload | null {
+  if (!rawToken || !rawToken.startsWith('v2.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v2' || !parts[1] || !parts[2]) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(`v2.${parts[1]}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(parts[2], 'utf-8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf-8');
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as Partial<SignedSessionPayload>;
+    if (
+      parsed.v !== 2 ||
+      typeof parsed.sid !== 'string' ||
+      !parsed.sid ||
+      typeof parsed.uid !== 'string' ||
+      !parsed.uid ||
+      typeof parsed.email !== 'string' ||
+      !parsed.email ||
+      typeof parsed.name !== 'string' ||
+      !parsed.name ||
+      (parsed.role !== 'STUDENT' && parsed.role !== 'PARENT' && parsed.role !== 'TEACHER') ||
+      parsed.status !== 'ACTIVE' ||
+      typeof parsed.iat !== 'number' ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return null;
+    }
+    const now = Date.now();
+    if (parsed.exp <= now || parsed.iat > now + 60_000) {
+      return null;
+    }
+    return {
+      ...parsed,
+      linkedStudentIds: Array.isArray(parsed.linkedStudentIds)
+        ? parsed.linkedStudentIds.filter((id): id is string => typeof id === 'string').slice(0, 25)
+        : [],
+    } as SignedSessionPayload;
+  } catch {
+    return null;
+  }
+}
+
+function getDbMtimeMs(): number {
+  try {
+    return fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).mtimeMs : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -300,11 +398,21 @@ export function toSafeUser(user: StoredUser): SafeUser {
 
 class AuthStore {
   private db: AuthDatabaseSchema;
+  private lastLoadedMtimeMs: number;
 
   constructor() {
     this.db = loadDb();
+    this.lastLoadedMtimeMs = getDbMtimeMs();
     this.pruneExpiredSessions();
     this.reconcileRelationships();
+  }
+
+  private reloadDbIfChanged() {
+    const currentMtimeMs = getDbMtimeMs();
+    if (currentMtimeMs > 0 && currentMtimeMs !== this.lastLoadedMtimeMs) {
+      this.db = loadDb();
+      this.lastLoadedMtimeMs = currentMtimeMs;
+    }
   }
 
   /**
@@ -485,13 +593,15 @@ class AuthStore {
 
   private persist() {
     saveDb(this.db);
+    this.lastLoadedMtimeMs = getDbMtimeMs();
   }
 
   private pruneExpiredSessions() {
     const now = Date.now();
     const before = this.db.sessions.length;
+    // Retain revoked tombstones until expiry so logged-out signed cookies remain rejected.
     this.db.sessions = this.db.sessions.filter(
-      (s) => !s.revokedAt && new Date(s.expiresAt).getTime() > now
+      (s) => new Date(s.expiresAt).getTime() > now
     );
     if (this.db.sessions.length !== before) {
       this.persist();
@@ -1419,12 +1529,40 @@ class AuthStore {
   }
 
   public createSession(user: StoredUser): { token: string; sessionId: string; expiresAt: string } {
+    this.reloadDbIfChanged();
     this.pruneExpiredSessions();
-    const token = crypto.randomBytes(32).toString('base64url');
-    const tokenHash = hashSessionToken(token);
     const now = Date.now();
-    const sessionId = `sess-${now}-${crypto.randomBytes(5).toString('hex')}`;
-    const expiresAt = new Date(now + SESSION_TTL_MS).toISOString();
+    const exp = now + SESSION_TTL_MS;
+    const sessionId = `sess-${now}-${crypto.randomBytes(6).toString('hex')}`;
+    const expiresAt = new Date(exp).toISOString();
+    const safeUser = toSafeUser(user);
+
+    const payload: SignedSessionPayload = {
+      v: 2,
+      sid: sessionId,
+      uid: safeUser.id,
+      email: safeUser.email,
+      ...(safeUser.username ? { username: safeUser.username } : {}),
+      name: safeUser.name,
+      role: safeUser.role,
+      status: safeUser.status,
+      ...(safeUser.grade ? { grade: safeUser.grade } : {}),
+      ...(safeUser.section ? { section: safeUser.section } : {}),
+      ...(safeUser.language ? { language: safeUser.language } : {}),
+      ...(safeUser.firebaseUid ? { firebaseUid: safeUser.firebaseUid } : {}),
+      ...(safeUser.isAdmin ? { isAdmin: true } : {}),
+      ...(safeUser.assignedTeacherId ? { assignedTeacherId: safeUser.assignedTeacherId } : {}),
+      ...(safeUser.assignedTeacherUid ? { assignedTeacherUid: safeUser.assignedTeacherUid } : {}),
+      ...(safeUser.assignedTeacherName ? { assignedTeacherName: safeUser.assignedTeacherName } : {}),
+      linkedStudentIds: Array.isArray(safeUser.linkedStudentIds)
+        ? safeUser.linkedStudentIds.slice(0, 25)
+        : [],
+      iat: now,
+      exp,
+    };
+
+    const token = signSessionPayload(payload);
+    const tokenHash = hashSessionToken(token);
 
     this.db.sessions.push({
       tokenHash,
@@ -1445,30 +1583,123 @@ class AuthStore {
     if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 20) {
       return null;
     }
+
     const tokenHash = hashSessionToken(rawToken);
-    const session = this.db.sessions.find((s) => s.tokenHash === tokenHash);
-    if (!session || session.revokedAt) return null;
-    if (new Date(session.expiresAt).getTime() <= Date.now()) {
-      session.revokedAt = new Date().toISOString();
-      this.persist();
+    let session = this.db.sessions.find((s) => s.tokenHash === tokenHash);
+    if (!session) {
+      this.reloadDbIfChanged();
+      session = this.db.sessions.find((s) => s.tokenHash === tokenHash);
+    }
+
+    // 1. Stored session record path (covers both legacy opaque tokens and local v2 tokens)
+    if (session) {
+      if (session.revokedAt) return null;
+      if (new Date(session.expiresAt).getTime() <= Date.now()) {
+        session.revokedAt = new Date().toISOString();
+        this.persist();
+        return null;
+      }
+
+      const user = this.getUserById(session.userId);
+      // Reject session if user no longer exists, is disabled/pending/rejected, or role drifted
+      if (!user || user.status !== 'ACTIVE' || user.role !== session.role) {
+        return null;
+      }
+
+      return { user: toSafeUser(user), session };
+    }
+
+    // 2. Signed v2 fallback path (cross-container consistency when SESSION_SECRET is configured)
+    const signed = verifySignedSessionToken(rawToken);
+    if (!signed) return null;
+
+    // Enforce revocation tombstone by sessionId as well as tokenHash
+    const revokedRecord = this.db.sessions.find(
+      (s) => s.sessionId === signed.sid && Boolean(s.revokedAt)
+    );
+    if (revokedRecord) return null;
+
+    const existingUser = this.getUserById(signed.uid);
+    if (existingUser) {
+      if (existingUser.status !== 'ACTIVE' || existingUser.role !== signed.role) {
+        return null;
+      }
+      return {
+        user: toSafeUser(existingUser),
+        session: {
+          tokenHash,
+          sessionId: signed.sid,
+          userId: existingUser.id,
+          role: existingUser.role,
+          createdAt: new Date(signed.iat).toISOString(),
+          expiresAt: new Date(signed.exp).toISOString(),
+        },
+      };
+    }
+
+    // Only allow stateless rehydration on serverless runtimes with a configured SESSION_SECRET
+    if (!isServerlessRuntime || !hasPersistentSessionSecret()) {
       return null;
     }
 
-    const user = this.getUserById(session.userId);
-    // Reject session if user no longer exists, is disabled/pending/rejected, or role drifted
-    if (!user || user.status !== 'ACTIVE' || user.role !== session.role) {
-      return null;
-    }
+    const rehydratedUser: SafeUser = {
+      id: signed.uid,
+      email: signed.email,
+      ...(signed.username ? { username: signed.username } : {}),
+      name: signed.name,
+      role: signed.role,
+      status: signed.status,
+      ...(signed.grade ? { grade: signed.grade } : {}),
+      ...(signed.section ? { section: signed.section } : {}),
+      ...(signed.language ? { language: signed.language } : {}),
+      ...(signed.firebaseUid ? { firebaseUid: signed.firebaseUid } : {}),
+      ...(signed.isAdmin ? { isAdmin: true } : {}),
+      ...(signed.assignedTeacherId ? { assignedTeacherId: signed.assignedTeacherId } : {}),
+      ...(signed.assignedTeacherUid ? { assignedTeacherUid: signed.assignedTeacherUid } : {}),
+      ...(signed.assignedTeacherName ? { assignedTeacherName: signed.assignedTeacherName } : {}),
+      linkedStudentIds: signed.linkedStudentIds,
+      createdAt: new Date(signed.iat).toISOString(),
+      updatedAt: new Date(signed.iat).toISOString(),
+    };
 
-    return { user: toSafeUser(user), session };
+    return {
+      user: rehydratedUser,
+      session: {
+        tokenHash,
+        sessionId: signed.sid,
+        userId: rehydratedUser.id,
+        role: rehydratedUser.role,
+        createdAt: new Date(signed.iat).toISOString(),
+        expiresAt: new Date(signed.exp).toISOString(),
+      },
+    };
   }
 
   public revokeSessionToken(rawToken: string | null | undefined): boolean {
     if (!rawToken) return false;
+    this.reloadDbIfChanged();
     const tokenHash = hashSessionToken(rawToken);
-    const before = this.db.sessions.length;
-    this.db.sessions = this.db.sessions.filter((s) => s.tokenHash !== tokenHash);
-    if (this.db.sessions.length !== before) {
+    const nowIso = new Date().toISOString();
+    const existing = this.db.sessions.find((s) => s.tokenHash === tokenHash);
+    if (existing) {
+      if (!existing.revokedAt) {
+        existing.revokedAt = nowIso;
+        this.persist();
+      }
+      return true;
+    }
+
+    const signed = verifySignedSessionToken(rawToken);
+    if (signed) {
+      this.db.sessions.push({
+        tokenHash,
+        sessionId: signed.sid,
+        userId: signed.uid,
+        role: signed.role,
+        createdAt: new Date(signed.iat).toISOString(),
+        expiresAt: new Date(signed.exp).toISOString(),
+        revokedAt: nowIso,
+      });
       this.persist();
       return true;
     }
@@ -1476,8 +1707,18 @@ class AuthStore {
   }
 
   public revokeAllUserSessions(userId: string) {
-    this.db.sessions = this.db.sessions.filter((s) => s.userId !== userId);
-    this.persist();
+    this.reloadDbIfChanged();
+    const nowIso = new Date().toISOString();
+    let changed = false;
+    for (const s of this.db.sessions) {
+      if (s.userId === userId && !s.revokedAt) {
+        s.revokedAt = nowIso;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persist();
+    }
   }
 }
 

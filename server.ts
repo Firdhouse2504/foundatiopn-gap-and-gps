@@ -154,14 +154,46 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-function getSessionTokenFromReq(req: Request): string | null {
-  const cookies = parseCookies(req.headers.cookie);
-  return cookies[SESSION_COOKIE_NAME] || null;
+function getSessionTokensFromReq(req: Request): string[] {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return [];
+  const tokens: string[] = [];
+  cookieHeader.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx === -1) return;
+    const key = part.slice(0, idx).trim();
+    if (key !== SESSION_COOKIE_NAME) return;
+    const rawVal = part.slice(idx + 1).trim();
+    let decoded = rawVal;
+    try {
+      decoded = decodeURIComponent(rawVal);
+    } catch {
+      decoded = rawVal;
+    }
+    if (decoded && !tokens.includes(decoded)) {
+      tokens.push(decoded);
+    }
+  });
+  return tokens;
+}
+
+function verifySessionFromReq(req: Request) {
+  const tokens = getSessionTokensFromReq(req);
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const verified = authStore.verifySessionToken(tokens[i]);
+    if (verified) return verified;
+  }
+  return null;
 }
 
 function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
   const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  return req.secure || proto.includes('https');
+  if (proto.includes('https')) return true;
+  const ssl = String(req.headers['x-forwarded-ssl'] || '').toLowerCase();
+  if (ssl === 'on') return true;
+  if (isServerlessRuntime) return true;
+  return false;
 }
 
 function setSessionCookie(req: Request, res: Response, token: string) {
@@ -223,8 +255,7 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   if (!verifyCsrf(req)) {
     return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
   }
-  const token = getSessionTokenFromReq(req);
-  const verified = authStore.verifySessionToken(token);
+  const verified = verifySessionFromReq(req);
   if (!verified) {
     return res.status(401).json({ error: 'Authentication required. Please sign in.' });
   }
@@ -292,11 +323,15 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
 
-  // Never emit wildcard CORS on any authenticated API endpoint
+  // Never emit wildcard CORS on any authenticated API endpoint and prevent caching auth responses
   app.use((req, res, next) => {
     if (req.path === '/api/health') {
       res.header('Access-Control-Allow-Origin', '*');
       res.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    }
+    if (req.path.startsWith('/api/auth/')) {
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Pragma', 'no-cache');
     }
     next();
   });
@@ -612,9 +647,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       });
     }
 
-    // Clear any old session cookie on this browser before creating a fresh one
-    const oldToken = getSessionTokenFromReq(req);
-    if (oldToken) {
+    // Clear any old session cookies on this browser before creating a fresh one
+    for (const oldToken of getSessionTokensFromReq(req)) {
       authStore.revokeSessionToken(oldToken);
     }
 
@@ -815,9 +849,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       });
     }
 
-    // Clear any old session cookie on this browser before creating a fresh one
-    const oldToken = getSessionTokenFromReq(req);
-    if (oldToken) {
+    // Clear any old session cookies on this browser before creating a fresh one
+    for (const oldToken of getSessionTokensFromReq(req)) {
       authStore.revokeSessionToken(oldToken);
     }
 
@@ -1155,9 +1188,8 @@ export async function createApp(options: CreateAppOptions = {}) {
 
     userRecord = authStore.getUserById(userRecord.id)!;
 
-    // Clear old session before issuing fresh session
-    const oldToken = getSessionTokenFromReq(req);
-    if (oldToken) {
+    // Clear old sessions before issuing fresh session
+    for (const oldToken of getSessionTokensFromReq(req)) {
       authStore.revokeSessionToken(oldToken);
     }
 
@@ -1201,19 +1233,19 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Logout: revokes session in server DB and marks student session cleanly ENDED
   app.post('/api/auth/logout', (req: Request, res: Response) => {
-    const token = getSessionTokenFromReq(req);
-    if (token) {
-      const verified = authStore.verifySessionToken(token);
-      if (verified && verified.user.role === 'STUDENT') {
-        try {
-          loginActivityStore.markSessionEnded({
-            studentId: verified.user.id,
-            sessionId: verified.session.sessionId,
-          });
-        } catch {
-          // Never block logout
-        }
+    const tokens = getSessionTokensFromReq(req);
+    const verified = verifySessionFromReq(req);
+    if (verified && verified.user.role === 'STUDENT') {
+      try {
+        loginActivityStore.markSessionEnded({
+          studentId: verified.user.id,
+          sessionId: verified.session.sessionId,
+        });
+      } catch {
+        // Never block logout
       }
+    }
+    for (const token of tokens) {
       authStore.revokeSessionToken(token);
     }
     clearSessionCookie(req, res);
@@ -1222,8 +1254,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Current authenticated session check (used on login and every page refresh)
   app.get('/api/auth/me', (req: Request, res: Response) => {
-    const token = getSessionTokenFromReq(req);
-    const verified = authStore.verifySessionToken(token);
+    const verified = verifySessionFromReq(req);
     if (!verified) {
       clearSessionCookie(req, res);
       return res.status(401).json({ authenticated: false });
@@ -1797,8 +1828,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   };
 
   app.get('/api/parent/children', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
-    const parent = authStore.getUserById(req.authUser!.id);
-    if (!parent) return res.status(404).json({ error: 'Parent account not found.' });
+    const parent = authStore.getUserById(req.authUser!.id) || req.authUser!;
     const rankMap = computeClassRankingMap();
 
     const children = parent.linkedStudentIds
@@ -3499,19 +3529,22 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Called via navigator.sendBeacon on pagehide/beforeunload (never sets logoutAt!)
   app.post('/api/student/session/disconnect', (req: Request, res: Response) => {
     const origin = req.headers.origin;
-    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    const expectedHosts = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
     const hasCustomHeader = req.headers['x-requested-with'] === 'LearningGPS';
-    if (!hasCustomHeader && origin && expectedHost) {
+    if (!hasCustomHeader && origin && expectedHosts.length > 0) {
       try {
-        if (new URL(origin).host !== expectedHost) {
+        const originHost = new URL(origin).host.toLowerCase();
+        if (!expectedHosts.includes(originHost)) {
           return res.status(403).json({ error: 'Invalid origin' });
         }
       } catch {
         return res.status(403).json({ error: 'Invalid origin' });
       }
     }
-    const token = getSessionTokenFromReq(req);
-    const verified = authStore.verifySessionToken(token);
+    const verified = verifySessionFromReq(req);
     if (!verified || verified.user.role !== 'STUDENT') {
       return res.status(204).end();
     }
