@@ -134,8 +134,23 @@ export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanel
     setSuccessMsg(null);
     try {
       const result = await authService.approveLinkRequest(requestId);
+      const parentUser = result?.parent;
+      const studentUser = result?.student;
+      if (parentUser?.firebaseUid && studentUser?.firebaseUid) {
+        void firestoreService.syncParentStudentLink({
+          parentUid: parentUser.firebaseUid,
+          studentUid: studentUser.firebaseUid,
+          teacherUid: studentUser.assignedTeacherUid || undefined,
+          parentName: parentUser.name || 'Parent',
+          parentEmail: parentUser.email || undefined,
+          studentName: studentUser.name || 'Student',
+          teacherName: studentUser.assignedTeacherName || undefined,
+          grade: (studentUser.grade || 'Class 5') as 'Class 3' | 'Class 4' | 'Class 5',
+          section: studentUser.section || '',
+        });
+      }
       setSuccessMsg(
-        `Linked parent ${result?.parent?.name || ''} to student ${result?.student?.name || ''}.`
+        `Linked parent ${parentUser?.name || ''} to student ${studentUser?.name || ''}.`
       );
       await loadAccounts();
     } catch (err: any) {
@@ -249,7 +264,22 @@ export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanel
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      await authService.linkParentToStudent(parentId, email);
+      const result = await authService.linkParentToStudent(parentId, email);
+      const parentUser = result?.parent || users.find((u) => u.id === parentId);
+      const studentUser = result?.student;
+      if (parentUser?.firebaseUid && studentUser?.firebaseUid) {
+        void firestoreService.syncParentStudentLink({
+          parentUid: parentUser.firebaseUid,
+          studentUid: studentUser.firebaseUid,
+          teacherUid: studentUser.assignedTeacherUid || undefined,
+          parentName: parentUser.name || 'Parent',
+          parentEmail: parentUser.email || undefined,
+          studentName: studentUser.name || 'Student',
+          teacherName: studentUser.assignedTeacherName || undefined,
+          grade: (studentUser.grade || 'Class 5') as 'Class 3' | 'Class 4' | 'Class 5',
+          section: studentUser.section || '',
+        });
+      }
       soundService.playSuccessChime();
       setSuccessMsg(`Linked parent account to "${email}". The child's assigned teacher was connected automatically.`);
       setLinkEmailMap((prev) => ({ ...prev, [parentId]: '' }));

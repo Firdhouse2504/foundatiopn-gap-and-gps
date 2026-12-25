@@ -9,6 +9,7 @@ interface HeaderProps {
   language?: 'English' | 'Hindi';
   onToggleLanguage: (lang: 'English' | 'Hindi') => void;
   onNavigateHome?: () => void;
+  onOpenProfile?: () => void;
   onLogout?: () => void;
   activeSubject?: SubjectType;
   onSwitchSubject?: (subject: SubjectType) => void;
@@ -20,6 +21,7 @@ export const Header: React.FC<HeaderProps> = ({
   language = 'English',
   onToggleLanguage,
   onNavigateHome,
+  onOpenProfile,
   onLogout,
   activeSubject = 'MATH',
   onSwitchSubject,
@@ -159,17 +161,23 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {/* Locked User Role Badge & Logout */}
+        {/* Clickable Profile Button & Logout */}
         <div className="flex items-center gap-2 sm:gap-2.5">
-          <div
-            className="flex items-center space-x-2 sm:space-x-2.5 p-1 pr-2.5 rounded-2xl border border-slate-200 bg-slate-50/70"
-            title={`Signed in as ${
+          <button
+            type="button"
+            onClick={() => {
+              soundService.playTapSound();
+              onOpenProfile?.();
+            }}
+            className="flex items-center space-x-2 sm:space-x-2.5 p-1 pr-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/70 hover:border-indigo-300 transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            title={`Open ${
               currentRole === 'CHILD'
                 ? 'Student'
                 : currentRole === 'PARENT'
                 ? 'Parent'
                 : 'Class Teacher'
-            }`}
+            } profile`}
+            aria-label="Open profile"
           >
             <div className="w-8 h-8 sm:w-9 sm:h-9 bg-orange-100 rounded-xl border-2 border-orange-300 flex items-center justify-center shrink-0">
               <span className="text-base sm:text-lg">
@@ -196,7 +204,10 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'Class Teacher'}
               </p>
             </div>
-          </div>
+            <span className="material-symbols-outlined text-[16px] text-slate-400 hidden sm:inline">
+              chevron_right
+            </span>
+          </button>
 
           {onLogout && (
             <button

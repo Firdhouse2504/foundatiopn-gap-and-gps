@@ -61,6 +61,7 @@ export interface StoredUser {
   username?: string;
   name: string;
   email: string;
+  phone?: string;
   photoURL?: string;
   authProvider?: 'password' | 'google.com';
   emailVerified?: boolean;
@@ -97,6 +98,7 @@ export interface SafeUser {
   username?: string;
   name: string;
   email: string;
+  phone?: string;
   photoURL?: string;
   authProvider?: 'password' | 'google.com';
   emailVerified?: boolean;
@@ -708,6 +710,10 @@ class AuthStore {
         existing.photoURL = profile.photoURL;
         dirty = true;
       }
+      if (profile.phone && !existing.phone) {
+        existing.phone = profile.phone.slice(0, 30);
+        dirty = true;
+      }
       if (profile.emailVerified && !existing.emailVerified) {
         existing.emailVerified = true;
         dirty = true;
@@ -742,6 +748,7 @@ class AuthStore {
       firebaseUid: profile.uid,
       name: profile.name.trim().slice(0, 80) || email.split('@')[0] || 'Learner',
       email,
+      phone: profile.phone?.slice(0, 30),
       photoURL: profile.photoURL,
       authProvider: profile.authProvider,
       emailVerified: profile.emailVerified ?? profile.authProvider === 'google.com',
@@ -1298,7 +1305,12 @@ class AuthStore {
 
   public updateStudentPreferences(
     userId: string,
-    updates: { language?: 'English' | 'Hindi'; grade?: 'Class 3' | 'Class 4' | 'Class 5'; name?: string }
+    updates: {
+      language?: 'English' | 'Hindi';
+      grade?: 'Class 3' | 'Class 4' | 'Class 5';
+      name?: string;
+      phone?: string;
+    }
   ): SafeUser | null {
     const user = this.getUserById(userId);
     if (!user) return null;
@@ -1313,6 +1325,10 @@ class AuthStore {
     }
     if (typeof updates.name === 'string' && updates.name.trim().length >= 2) {
       user.name = updates.name.trim().slice(0, 80);
+    }
+    if (typeof updates.phone === 'string') {
+      const cleanedPhone = updates.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30);
+      user.phone = cleanedPhone || undefined;
     }
     user.updatedAt = new Date().toISOString();
     this.reconcileRelationships();

@@ -262,7 +262,7 @@ service cloud.firestore {
           'loginStatus', 'accountStatus', 'createdAt', 'lastLoginAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'name', 'email', 'photoURL', 'role',
+          'uid', 'name', 'email', 'phone', 'photoURL', 'role',
           'assignedTeacherUid', 'assignedTeacherName', 'section',
           'authProvider', 'loginStatus', 'accountStatus',
           'emailVerified', 'registrationStatus',
@@ -271,6 +271,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30 && data.phone.matches('^[0-9+()\\s-]*$')))
         && isValidOptionalHttpsUrl(data, 'photoURL', 512)
         && data.role in ['STUDENT', 'PARENT', 'TEACHER']
         && isValidOptionalId(data, 'assignedTeacherUid')
@@ -447,7 +448,7 @@ service cloud.firestore {
             && incoming().role == existing().role
             && incoming().accountStatus == existing().accountStatus
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'photoURL', 'authProvider', 'loginStatus', 'emailVerified', 'lastLoginAt', 'updatedAt'
+              'name', 'phone', 'photoURL', 'authProvider', 'loginStatus', 'emailVerified', 'lastLoginAt', 'updatedAt'
             ])
           ) ||
           (

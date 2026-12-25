@@ -5,6 +5,7 @@ export interface FirestoreUserProfile {
   uid: string;
   name: string;
   email: string;
+  phone?: string;
   photoURL?: string;
   role: 'STUDENT' | 'PARENT' | 'TEACHER';
   accountStatus: 'ACTIVE' | 'PENDING' | 'REJECTED';
@@ -100,6 +101,7 @@ function parseFirestoreUserDocument(doc: any, expectedUid: string): FirestoreUse
     uid,
     name: name.slice(0, 100),
     email: email.slice(0, 160),
+    phone: getStringField(fields, 'phone'),
     photoURL: safePhoto,
     role,
     accountStatus,
@@ -214,6 +216,7 @@ export async function upsertFirestoreUserProfile(
     uid: string;
     name: string;
     email: string;
+    phone?: string;
     photoURL?: string;
     role: 'STUDENT' | 'PARENT' | 'TEACHER';
     accountStatus?: 'ACTIVE' | 'PENDING' | 'REJECTED';
@@ -249,20 +252,30 @@ export async function upsertFirestoreUserProfile(
     let writes: any[];
     if (existing) {
       // Only update owner-permitted fields so role, accountStatus, email, and createdAt remain immutable.
+      const safePhone =
+        typeof profile.phone === 'string'
+          ? profile.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
+          : undefined;
+      const updateFields: Record<string, any> = {
+        name: { stringValue: safeName },
+        photoURL: { stringValue: safePhoto },
+        authProvider: { stringValue: profile.authProvider },
+        loginStatus: { stringValue: 'Online' },
+        emailVerified: { booleanValue: Boolean(profile.emailVerified) },
+      };
+      const fieldPaths = ['name', 'photoURL', 'authProvider', 'loginStatus', 'emailVerified'];
+      if (safePhone !== undefined) {
+        updateFields.phone = { stringValue: safePhone };
+        fieldPaths.push('phone');
+      }
       writes = [
         {
           update: {
             name: docPath,
-            fields: {
-              name: { stringValue: safeName },
-              photoURL: { stringValue: safePhoto },
-              authProvider: { stringValue: profile.authProvider },
-              loginStatus: { stringValue: 'Online' },
-              emailVerified: { booleanValue: Boolean(profile.emailVerified) },
-            },
+            fields: updateFields,
           },
           updateMask: {
-            fieldPaths: ['name', 'photoURL', 'authProvider', 'loginStatus', 'emailVerified'],
+            fieldPaths,
           },
           updateTransforms: [
             { fieldPath: 'lastLoginAt', setToServerValue: 'REQUEST_TIME' },

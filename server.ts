@@ -1624,6 +1624,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       language: req.body?.language,
       grade: req.body?.grade,
       name: req.body?.name,
+      phone: req.body?.phone,
     });
     if (!updated) {
       return res.status(404).json({ error: 'User not found.' });
@@ -3500,6 +3501,37 @@ export async function createApp(options: CreateAppOptions = {}) {
       teacherUid,
       grade: student.grade || 'Class 5',
       section: student.section || null,
+    });
+  });
+
+  // Read-only profile relationship summary for the authenticated Student (no private tokens or passwords)
+  app.get('/api/student/my-profile-details', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
+    const student = authStore.getUserById(req.authUser!.id) || req.authUser!;
+    const teacher = authStore.getTeacherForStudent(student.id);
+    const parentIds = Array.isArray(student.linkedParentIds) ? student.linkedParentIds : [];
+    const linkedParents = parentIds
+      .map((pid) => authStore.getUserById(pid))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p && p.role === 'PARENT'))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        email: p.email,
+        status: p.status,
+      }));
+    return res.json({
+      studentId: student.id,
+      firebaseUid: student.firebaseUid || null,
+      username: student.username || null,
+      grade: student.grade || 'Class 5',
+      section: student.section || null,
+      assignedTeacher: teacher || student.assignedTeacherName || student.assignedTeacherUid
+        ? {
+            id: teacher?.id || student.assignedTeacherId || null,
+            uid: teacher?.firebaseUid || student.assignedTeacherUid || null,
+            name: teacher?.name || student.assignedTeacherName || 'Class Teacher',
+          }
+        : null,
+      linkedParents,
     });
   });
 

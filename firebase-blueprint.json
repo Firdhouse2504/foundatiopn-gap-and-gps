@@ -459,6 +459,12 @@
           "type": "string",
           "maxLength": 160
         },
+        "phone": {
+          "type": "string",
+          "description": "Optional user contact phone number (editable by owner only)",
+          "maxLength": 30,
+          "pattern": "^[0-9+()\\s-]*$"
+        },
         "photoURL": {
           "type": "string",
           "maxLength": 512

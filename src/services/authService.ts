@@ -23,6 +23,7 @@ export interface AuthUser {
   username?: string;
   name: string;
   email: string;
+  phone?: string;
   photoURL?: string;
   authProvider?: 'password' | 'google.com';
   emailVerified?: boolean;
@@ -348,6 +349,7 @@ class AuthService {
     language?: 'English' | 'Hindi';
     grade?: 'Class 3' | 'Class 4' | 'Class 5';
     name?: string;
+    phone?: string;
   }): Promise<AuthUser | null> {
     const res = await authFetch('/api/auth/preferences', {
       method: 'PATCH',
@@ -461,12 +463,27 @@ class AuthService {
     return res.data;
   }
 
-  public async linkParentToStudent(parentId: string, studentEmailOrId: string): Promise<void> {
+  public async getStudentMyProfileDetails(): Promise<{
+    studentId: string;
+    firebaseUid: string | null;
+    username: string | null;
+    grade: 'Class 3' | 'Class 4' | 'Class 5';
+    section: string | null;
+    assignedTeacher: { id: string | null; uid: string | null; name: string } | null;
+    linkedParents: Array<{ id: string; name: string; email: string; status: string }>;
+  }> {
+    const res = await authFetch('/api/student/my-profile-details');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load student profile details.');
+    return res.data;
+  }
+
+  public async linkParentToStudent(parentId: string, studentEmailOrId: string): Promise<any> {
     const res = await authFetch('/api/auth/admin/link-parent', {
       method: 'POST',
       body: JSON.stringify({ parentId, studentEmailOrId }),
     });
     if (!res.ok) throw new Error(res.data?.error || 'Could not link parent to student.');
+    return res.data;
   }
 
   public async unlinkParentFromStudent(parentId: string, studentId: string): Promise<void> {

@@ -955,6 +955,90 @@ class FirestoreService {
     }
   }
 
+  /**
+   * Read the authenticated user's own `/users/{uid}` profile directly from Firestore.
+   */
+  public async getOwnUserProfile(uid?: string | null): Promise<{
+    uid: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    role?: 'STUDENT' | 'PARENT' | 'TEACHER';
+    accountStatus?: 'ACTIVE' | 'PENDING' | 'REJECTED';
+    registrationStatus?: string;
+    emailVerified?: boolean;
+    authProvider?: string;
+    assignedTeacherUid?: string;
+    assignedTeacherName?: string;
+    section?: string;
+    createdAt?: any;
+    lastLoginAt?: any;
+    updatedAt?: any;
+  } | null> {
+    const activeUid = uid || auth.currentUser?.uid;
+    if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return null;
+    try {
+      const snap = await getDoc(doc(db, 'users', activeUid));
+      if (!snap.exists()) return null;
+      const d = snap.data() || {};
+      return {
+        uid: activeUid,
+        name: typeof d.name === 'string' ? d.name : undefined,
+        email: typeof d.email === 'string' ? d.email : undefined,
+        phone: typeof d.phone === 'string' ? d.phone : undefined,
+        role: d.role,
+        accountStatus: d.accountStatus,
+        registrationStatus: d.registrationStatus,
+        emailVerified: typeof d.emailVerified === 'boolean' ? d.emailVerified : undefined,
+        authProvider: typeof d.authProvider === 'string' ? d.authProvider : undefined,
+        assignedTeacherUid: typeof d.assignedTeacherUid === 'string' ? d.assignedTeacherUid : undefined,
+        assignedTeacherName: typeof d.assignedTeacherName === 'string' ? d.assignedTeacherName : undefined,
+        section: typeof d.section === 'string' ? d.section : undefined,
+        createdAt: d.createdAt,
+        lastLoginAt: d.lastLoginAt,
+        updatedAt: d.updatedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Update ONLY owner-permitted personal fields (`name`, `phone`) on `/users/{uid}`.
+   * Never modifies role, accountStatus, email, assignedTeacherUid, or permissions.
+   */
+  public async updateOwnUserProfile(
+    uid: string,
+    updates: { name: string; phone?: string }
+  ): Promise<{ saved: boolean; error?: string }> {
+    const activeUid = this.isReadyForWrites();
+    if (!activeUid || activeUid !== uid) {
+      return { saved: false, error: 'Please sign in with your verified account to save profile changes.' };
+    }
+    const safeName = clampString(updates.name, 100, '');
+    if (safeName.length < 2) {
+      return { saved: false, error: 'Full name must be at least 2 characters.' };
+    }
+    const safePhone =
+      typeof updates.phone === 'string'
+        ? updates.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
+        : '';
+    try {
+      const ref = doc(db, 'users', activeUid);
+      await updateDoc(ref, {
+        name: safeName,
+        phone: safePhone,
+        updatedAt: serverTimestamp(),
+      });
+      return { saved: true };
+    } catch (err: any) {
+      return {
+        saved: false,
+        error: err?.message || 'Could not save profile changes to Cloud Firestore.',
+      };
+    }
+  }
+
   public async markUserOffline(uid?: string | null): Promise<void> {
     const activeUid = uid || auth.currentUser?.uid;
     if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return;

@@ -124,6 +124,16 @@ class PortalNotificationsService {
     return user.uid;
   }
 
+  private formatWriteError(err: any, fallback: string): Error {
+    const code = String(err?.code || '');
+    if (code === 'permission-denied' || String(err?.message || '').includes('permission-denied')) {
+      return new Error(
+        `${fallback} Your teacher assignment or parent–child link may not be synced to Cloud Firestore yet. Please ask your Class Teacher (admin) to open the Teacher Dashboard once to sync assignments, then retry.`
+      );
+    }
+    return err instanceof Error ? err : new Error(fallback);
+  }
+
   /**
    * Real-time personal notification inbox for Teacher, Parent, or Student.
    */
@@ -319,8 +329,12 @@ class PortalNotificationsService {
       });
     }
 
-    await batch.commit();
-    return requestId;
+    try {
+      await batch.commit();
+      return requestId;
+    } catch (err: any) {
+      throw this.formatWriteError(err, 'Could not send request to the Class Teacher.');
+    }
   }
 
   /**
@@ -385,8 +399,12 @@ class PortalNotificationsService {
       createdAt: serverTimestamp(),
     });
 
-    await batch.commit();
-    return requestId;
+    try {
+      await batch.commit();
+      return requestId;
+    } catch (err: any) {
+      throw this.formatWriteError(err, 'Could not send your question to the Class Teacher.');
+    }
   }
 
   /**
@@ -466,7 +484,11 @@ class PortalNotificationsService {
       });
     }
 
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (err: any) {
+      throw this.formatWriteError(err, 'Could not send your reply.');
+    }
   }
 
   /**

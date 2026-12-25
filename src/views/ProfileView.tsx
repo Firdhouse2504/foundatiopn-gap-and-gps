@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { Student, StudentSkill } from '../types';
 import { soundService } from '../services/soundService';
 import { FirestoreSyncCard } from '../components/FirestoreSyncCard';
 import { puzzleStreakService } from '../services/puzzleStreakService';
-import { authService, AuthUser } from '../services/authService';
+import { AuthUser } from '../services/authService';
+import { AccountProfileView } from '../components/AccountProfileView';
 
 interface ProfileViewProps {
   student: Student;
@@ -11,6 +12,8 @@ interface ProfileViewProps {
   onResetDemo: () => void;
   onLogout: () => void;
   onToggleLanguage: (lang: 'English' | 'Hindi') => void;
+  onBackToDashboard?: () => void;
+  onUserUpdated?: (user: AuthUser) => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -18,26 +21,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   authUser,
   onLogout,
   onToggleLanguage,
+  onBackToDashboard,
+  onUserUpdated,
 }) => {
-  const [teacherName, setTeacherName] = useState<string>(authUser?.assignedTeacherName || '');
-  const [section, setSection] = useState<string>(authUser?.section || '');
-
-  useEffect(() => {
-    let cancelled = false;
-    authService
-      .getStudentMyTeacher()
-      .then((res) => {
-        if (cancelled) return;
-        if (res.teacherName) setTeacherName(res.teacherName);
-        if (res.section) setSection(res.section);
-      })
-      .catch(() => {
-        // Keep initial authUser values
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [authUser?.id, authUser?.assignedTeacherName, authUser?.section]);
   const masteredCount = (Object.values(student.skills || {}) as StudentSkill[]).filter(
     (s) => s.status === 'MASTERED'
   ).length;
@@ -71,33 +57,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   ];
 
   return (
-    <div className="flex-1 w-full max-w-2xl mx-auto px-4 md:px-8 py-6 pb-28 flex flex-col gap-5">
-      {/* Friendly Student Card */}
-      <div className="bg-gradient-to-br from-blue-50 to-sky-50 rounded-3xl p-6 sm:p-7 border border-blue-200 shadow-xs flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
-        <div className="w-20 h-20 rounded-3xl bg-white border-2 border-blue-200 shadow-sm flex items-center justify-center text-4xl shrink-0">
-          👦
-        </div>
+    <div className="flex-1 w-full max-w-3xl mx-auto px-4 md:px-8 py-6 pb-28 flex flex-col gap-5">
+      {/* Unified Verified Account Profile & Edit Form */}
+      {authUser && (
+        <AccountProfileView
+          authUser={authUser}
+          embedded
+          onBackToDashboard={() => onBackToDashboard?.()}
+          onUserUpdated={(updated) => onUserUpdated?.(updated)}
+        />
+      )}
 
-        <div className="flex-1 space-y-1">
-          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
-            <h1 className="font-black text-2xl sm:text-3xl text-slate-900 tracking-tight">
-              {student.name}
-            </h1>
-            <span className="px-3 py-0.5 bg-blue-600 text-white text-xs font-bold rounded-full">
-              {student.grade}
-              {section ? ` - ${section}` : ''}
-            </span>
-          </div>
-          <p className="text-sm text-slate-600 font-semibold">
-            {student.creditPoints ?? 0} Points • {student.completedActivitiesCount ?? 0} Lessons Done • {masteredCount} Skills Mastered
+      {/* Learning Progress Summary */}
+      <div className="bg-gradient-to-br from-blue-50 to-sky-50 rounded-3xl p-5 sm:p-6 border border-blue-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wider text-blue-700">
+            Learning Summary
           </p>
-          <p className="inline-flex items-center gap-1.5 mt-1.5 px-3 py-1 rounded-full bg-white border border-indigo-200 text-indigo-800 text-xs font-bold">
-            <span className="material-symbols-outlined text-sm">school</span>
-            <span>
-              {teacherName ? `Class Teacher: ${teacherName}` : 'Teacher assignment pending'}
-            </span>
+          <p className="text-sm sm:text-base text-slate-800 font-black mt-0.5">
+            {student.creditPoints ?? 0} Points • {student.completedActivitiesCount ?? 0} Lessons Done •{' '}
+            {masteredCount} Skills Mastered
           </p>
         </div>
+        <span className="px-3 py-1 bg-blue-600 text-white text-xs font-bold rounded-full">
+          {student.grade}
+        </span>
       </div>
 
       {/* Achievements / Badges */}
@@ -126,9 +110,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* Simple Preferences */}
+      {/* Simple Learning Preferences */}
       <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xs space-y-3">
-        <h2 className="font-black text-lg text-slate-900">My Settings</h2>
+        <h2 className="font-black text-lg text-slate-900">Learning Preferences</h2>
 
         <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-50 border border-slate-200 gap-3">
           <div>
@@ -137,6 +121,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={() => onToggleLanguage('English')}
               className={`px-3.5 py-1.5 text-xs font-bold rounded-xl cursor-pointer ${
                 student.language === 'English'
@@ -147,6 +132,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               English
             </button>
             <button
+              type="button"
               onClick={() => onToggleLanguage('Hindi')}
               className={`px-3.5 py-1.5 text-xs font-bold rounded-xl cursor-pointer ${
                 student.language === 'Hindi'
@@ -165,6 +151,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <p className="text-xs text-slate-500">Tap to hear a friendly hello</p>
           </div>
           <button
+            type="button"
             onClick={() =>
               soundService.speak(
                 `Hi ${student.name}! You are doing a great job learning today!`,
@@ -179,11 +166,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* Friendly Cloud Progress Backup (keeps Firestore sync working) */}
+      {/* Friendly Cloud Progress Backup */}
       <FirestoreSyncCard student={student} />
 
       {/* Simple Logout */}
       <button
+        type="button"
         onClick={() => {
           soundService.playTapSound();
           onLogout();

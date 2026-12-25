@@ -29,6 +29,12 @@ const STATUS_BADGE: Record<RequestStatus, string> = {
   RESOLVED: 'bg-emerald-100 text-emerald-800 border-emerald-200',
 };
 
+const STATUS_LABEL: Record<RequestStatus, string> = {
+  OPEN: 'Pending',
+  REPLIED: 'Answered',
+  RESOLVED: 'Resolved',
+};
+
 const CATEGORY_LABEL: Record<string, string> = {
   MESSAGE: 'Message',
   SUPPORT: 'Support',
@@ -38,6 +44,28 @@ const CATEGORY_LABEL: Record<string, string> = {
   TECHNICAL: 'Technical',
   LINK_REQUEST: 'Link Request',
 };
+
+function formatFullDateTime(ts: any): string {
+  if (!ts) return 'Just now';
+  let date: Date | null = null;
+  if (typeof ts?.toDate === 'function') {
+    date = ts.toDate();
+  } else if (typeof ts?.seconds === 'number') {
+    date = new Date(ts.seconds * 1000);
+  } else if (typeof ts === 'string' || typeof ts === 'number') {
+    const parsed = new Date(ts);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  }
+  if (!date || Number.isNaN(date.getTime())) return formatFirestoreTime(ts);
+  return `${date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  })} • ${date.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  })} (${formatFirestoreTime(ts)})`;
+}
 
 export const TeacherRequestsPanel: React.FC<TeacherRequestsPanelProps> = ({
   teacherUid,
@@ -65,16 +93,16 @@ export const TeacherRequestsPanel: React.FC<TeacherRequestsPanelProps> = ({
     (s) => typeof s.firebaseUid === 'string' && s.firebaseUid.trim().length > 0
   );
 
-  const openCount = requests.filter((r) => r.status === 'OPEN').length;
-  const repliedCount = requests.filter((r) => r.status === 'REPLIED').length;
-  const resolvedCount = requests.filter((r) => r.status === 'RESOLVED').length;
+  const pendingRequests = requests.filter((r) => r.status === 'OPEN');
+  const answeredRequests = requests.filter((r) => r.status === 'REPLIED');
+  const resolvedRequests = requests.filter((r) => r.status === 'RESOLVED');
 
-  const filteredRequests = requests.filter(
-    (r) => filterStatus === 'ALL' || r.status === filterStatus
-  );
-
-  const handleReply = async (req: PortalRequestRecord, status: 'REPLIED' | 'RESOLVED') => {
-    const text = (draftReplies[req.id] || '').trim();
+  const handleReply = async (
+    req: PortalRequestRecord,
+    status: 'REPLIED' | 'RESOLVED',
+    overrideReply?: string
+  ) => {
+    const text = (overrideReply !== undefined ? overrideReply : draftReplies[req.id] || '').trim();
     if (!text) {
       setNotice({ type: 'error', text: 'Please type a reply before sending.' });
       return;
@@ -96,12 +124,14 @@ export const TeacherRequestsPanel: React.FC<TeacherRequestsPanelProps> = ({
         status,
         notifyStudent: shouldNotifyStudent,
       });
-      setDraftReplies((prev) => ({ ...prev, [req.id]: '' }));
+      if (overrideReply === undefined) {
+        setDraftReplies((prev) => ({ ...prev, [req.id]: '' }));
+      }
       setNotice({
         type: 'success',
         text:
           status === 'RESOLVED'
-            ? `Reply sent and marked resolved. ${
+            ? `Marked resolved. ${
                 req.senderRole === 'PARENT' ? 'Parent notified' : 'Student notified'
               }${req.senderRole === 'PARENT' && shouldNotifyStudent ? ' and student notified' : ''}.`
             : `Reply sent live! ${
@@ -161,6 +191,204 @@ export const TeacherRequestsPanel: React.FC<TeacherRequestsPanelProps> = ({
     }
   };
 
+  const renderRequestCard = (req: PortalRequestRecord) => {
+    const isResolved = req.status === 'RESOLVED';
+    const isAnswered = req.status === 'REPLIED';
+    const notifyStudent =
+      req.senderRole === 'STUDENT'
+        ? true
+        : notifyStudentFlags[req.id] !== undefined
+        ? notifyStudentFlags[req.id]
+        : Boolean(req.notifyStudent);
+
+    return (
+      <div
+        key={req.id}
+        className={`bg-white rounded-3xl border p-5 shadow-xs space-y-3 ${
+          req.status === 'OPEN'
+            ? 'border-amber-200'
+            : req.status === 'REPLIED'
+            ? 'border-indigo-200'
+            : 'border-emerald-200'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                  req.senderRole === 'PARENT'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-blue-100 text-blue-800'
+                }`}
+              >
+                {req.senderRole === 'PARENT' ? 'Parent' : 'Student'}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                {CATEGORY_LABEL[req.category] || req.category}
+              </span>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                  STATUS_BADGE[req.status]
+                }`}
+              >
+                {STATUS_LABEL[req.status]}
+              </span>
+            </div>
+            <h4 className="text-base font-black text-slate-900">{req.subject}</h4>
+            <p className="text-xs text-slate-500 font-medium">
+              From <strong className="text-slate-800">{req.senderName}</strong>
+              {req.senderRole === 'PARENT' ? (
+                <>
+                  {' '}
+                  • Linked Student: <strong className="text-slate-800">{req.studentName}</strong>
+                </>
+              ) : (
+                <>
+                  {' '}
+                  • Student: <strong className="text-slate-800">{req.studentName}</strong>
+                </>
+              )}{' '}
+              • {formatFullDateTime(req.createdAt)}
+            </p>
+          </div>
+          {isAnswered && (
+            <button
+              type="button"
+              disabled={submittingId === req.id}
+              onClick={() =>
+                void handleReply(req, 'RESOLVED', req.teacherReply || 'Marked resolved by Class Teacher.')
+              }
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer self-start shrink-0 flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-sm">task_alt</span>
+              <span>{submittingId === req.id ? 'Updating...' : 'Mark Resolved'}</span>
+            </button>
+          )}
+        </div>
+
+        <p className="text-sm text-slate-800 bg-slate-50 rounded-2xl p-3.5 border border-slate-100 whitespace-pre-wrap break-words">
+          {req.message}
+        </p>
+
+        {req.teacherReply && (
+          <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-1">
+            <p className="text-[11px] font-bold text-indigo-800">
+              Your Reply ({req.repliedByName || teacherName}) •{' '}
+              {formatFullDateTime(req.repliedAt || req.updatedAt)}
+            </p>
+            <p className="text-xs text-slate-800 whitespace-pre-wrap break-words">
+              {req.teacherReply}
+            </p>
+          </div>
+        )}
+
+        {!isResolved && (
+          <div className="pt-1 space-y-2.5">
+            <textarea
+              value={draftReplies[req.id] || ''}
+              onChange={(e) =>
+                setDraftReplies((prev) => ({ ...prev, [req.id]: e.target.value }))
+              }
+              rows={2}
+              maxLength={1000}
+              placeholder={
+                isAnswered
+                  ? `Send a follow-up reply to ${req.senderName}...`
+                  : `Write your reply to ${req.senderName}...`
+              }
+              className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifyStudent}
+                  disabled={req.senderRole === 'STUDENT'}
+                  onChange={(e) =>
+                    setNotifyStudentFlags((prev) => ({
+                      ...prev,
+                      [req.id]: e.target.checked,
+                    }))
+                  }
+                />
+                <span>
+                  {req.senderRole === 'STUDENT'
+                    ? 'Student will be notified'
+                    : `Also notify ${req.studentName}`}
+                </span>
+              </label>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={submittingId === req.id}
+                  onClick={() => void handleReply(req, 'REPLIED')}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  {submittingId === req.id ? 'Sending...' : isAnswered ? 'Send Follow-up' : 'Send Reply'}
+                </button>
+                <button
+                  type="button"
+                  disabled={submittingId === req.id}
+                  onClick={() => void handleReply(req, 'RESOLVED')}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  Reply &amp; Resolve
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const sections: Array<{
+    status: RequestStatus;
+    title: string;
+    subtitle: string;
+    icon: string;
+    headerClass: string;
+    countClass: string;
+    emptyText: string;
+    items: PortalRequestRecord[];
+  }> = [
+    {
+      status: 'OPEN',
+      title: 'Pending Requests',
+      subtitle: 'New parent and student requests waiting for your response.',
+      icon: 'pending_actions',
+      headerClass: 'bg-amber-50 border-amber-200 text-amber-950',
+      countClass: 'bg-amber-200 text-amber-950',
+      emptyText: 'No pending requests right now.',
+      items: pendingRequests,
+    },
+    {
+      status: 'REPLIED',
+      title: 'Answered Requests',
+      subtitle: 'Requests you have replied to. Send a follow-up or mark resolved when complete.',
+      icon: 'mark_chat_read',
+      headerClass: 'bg-indigo-50 border-indigo-200 text-indigo-950',
+      countClass: 'bg-indigo-200 text-indigo-950',
+      emptyText: 'No answered requests awaiting resolution.',
+      items: answeredRequests,
+    },
+    {
+      status: 'RESOLVED',
+      title: 'Resolved Requests',
+      subtitle: 'Completed parent and student conversations kept for your records.',
+      icon: 'task_alt',
+      headerClass: 'bg-emerald-50 border-emerald-200 text-emerald-950',
+      countClass: 'bg-emerald-200 text-emerald-950',
+      emptyText: 'No resolved requests yet.',
+      items: resolvedRequests,
+    },
+  ];
+
+  const visibleSections =
+    filterStatus === 'ALL' ? sections : sections.filter((s) => s.status === filterStatus);
+
   return (
     <div className="space-y-5">
       {/* Header & Direct Update Action */}
@@ -170,14 +398,15 @@ export const TeacherRequestsPanel: React.FC<TeacherRequestsPanelProps> = ({
             Parent &amp; Student Requests ({requests.length})
           </h2>
           <p className="text-xs text-slate-500">
-            Live messages and requests synced through Cloud Firestore. Replies notify parents and students instantly.
+            Separate live inbox for messages and support requests from your assigned students and linked parents.
+            Account approvals and parent–child link requests remain inside Account Management.
           </p>
         </div>
         <button
           type="button"
           onClick={() => setShowUpdateForm((prev) => !prev)}
           disabled={!teacherUid}
-          className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+          className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0"
         >
           <span className="material-symbols-outlined text-base">
             {showUpdateForm ? 'close' : 'campaign'}
@@ -300,10 +529,10 @@ export const TeacherRequestsPanel: React.FC<TeacherRequestsPanelProps> = ({
       <div className="flex items-center gap-2 flex-wrap">
         {(
           [
-            { id: 'ALL', label: `All (${requests.length})` },
-            { id: 'OPEN', label: `Open (${openCount})` },
-            { id: 'REPLIED', label: `Replied (${repliedCount})` },
-            { id: 'RESOLVED', label: `Resolved (${resolvedCount})` },
+            { id: 'ALL', label: `All Sections (${requests.length})` },
+            { id: 'OPEN', label: `Pending (${pendingRequests.length})` },
+            { id: 'REPLIED', label: `Answered (${answeredRequests.length})` },
+            { id: 'RESOLVED', label: `Resolved (${resolvedRequests.length})` },
           ] as const
         ).map((pill) => (
           <button
@@ -321,138 +550,37 @@ export const TeacherRequestsPanel: React.FC<TeacherRequestsPanelProps> = ({
         ))}
       </div>
 
-      {/* Request Cards */}
-      {filteredRequests.length === 0 ? (
-        <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-10 text-center space-y-2">
-          <span className="material-symbols-outlined text-4xl text-slate-300">inbox</span>
-          <h3 className="text-base font-black text-slate-900">No requests here yet</h3>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            {requests.length === 0
-              ? 'When a parent or student sends a request or question from their portal, it will appear here in real time.'
-              : 'No requests match the selected status filter.'}
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {filteredRequests.map((req) => {
-            const isResolved = req.status === 'RESOLVED';
-            const notifyStudent =
-              req.senderRole === 'STUDENT'
-                ? true
-                : notifyStudentFlags[req.id] !== undefined
-                ? notifyStudentFlags[req.id]
-                : Boolean(req.notifyStudent);
-            return (
-              <div
-                key={req.id}
-                className="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-3"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
-                          req.senderRole === 'PARENT'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-blue-100 text-blue-800'
-                        }`}
-                      >
-                        {req.senderRole === 'PARENT' ? 'Parent' : 'Student'}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
-                        {CATEGORY_LABEL[req.category] || req.category}
-                      </span>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
-                          STATUS_BADGE[req.status]
-                        }`}
-                      >
-                        {req.status}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-black text-slate-900">{req.subject}</h3>
-                    <p className="text-xs text-slate-500 font-medium">
-                      From <strong className="text-slate-700">{req.senderName}</strong>
-                      {req.senderRole === 'PARENT' ? ` • Regarding ${req.studentName}` : ''} •{' '}
-                      {formatFirestoreTime(req.createdAt)}
-                    </p>
-                  </div>
+      {/* Separated Sections: Pending, Answered, Resolved */}
+      <div className="space-y-6">
+        {visibleSections.map((section) => (
+          <section key={section.status} className="space-y-3">
+            <div
+              className={`px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 ${section.headerClass}`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="material-symbols-outlined text-xl shrink-0">{section.icon}</span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black leading-tight">{section.title}</h3>
+                  <p className="text-[11px] opacity-80">{section.subtitle}</p>
                 </div>
-
-                <p className="text-sm text-slate-800 bg-slate-50 rounded-2xl p-3.5 border border-slate-100 whitespace-pre-wrap break-words">
-                  {req.message}
-                </p>
-
-                {req.teacherReply && (
-                  <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-1">
-                    <p className="text-[11px] font-bold text-indigo-800">
-                      Your Reply ({req.repliedByName || teacherName}) •{' '}
-                      {formatFirestoreTime(req.repliedAt || req.updatedAt)}
-                    </p>
-                    <p className="text-xs text-slate-800 whitespace-pre-wrap break-words">
-                      {req.teacherReply}
-                    </p>
-                  </div>
-                )}
-
-                {!isResolved && (
-                  <div className="pt-1 space-y-2.5">
-                    <textarea
-                      value={draftReplies[req.id] || ''}
-                      onChange={(e) =>
-                        setDraftReplies((prev) => ({ ...prev, [req.id]: e.target.value }))
-                      }
-                      rows={2}
-                      maxLength={1000}
-                      placeholder={`Write your reply to ${req.senderName}...`}
-                      className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={notifyStudent}
-                          disabled={req.senderRole === 'STUDENT'}
-                          onChange={(e) =>
-                            setNotifyStudentFlags((prev) => ({
-                              ...prev,
-                              [req.id]: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>
-                          {req.senderRole === 'STUDENT'
-                            ? 'Student will be notified'
-                            : `Also notify ${req.studentName}`}
-                        </span>
-                      </label>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={submittingId === req.id}
-                          onClick={() => void handleReply(req, 'REPLIED')}
-                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-                        >
-                          {submittingId === req.id ? 'Sending...' : 'Send Reply'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submittingId === req.id}
-                          onClick={() => void handleReply(req, 'RESOLVED')}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-                        >
-                          Reply &amp; Resolve
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
-            );
-          })}
-        </div>
-      )}
+              <span
+                className={`px-2.5 py-1 rounded-full text-xs font-black shrink-0 ${section.countClass}`}
+              >
+                {section.items.length}
+              </span>
+            </div>
+
+            {section.items.length === 0 ? (
+              <div className="p-6 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs font-semibold text-slate-500">
+                {section.emptyText}
+              </div>
+            ) : (
+              <div className="space-y-3">{section.items.map(renderRequestCard)}</div>
+            )}
+          </section>
+        ))}
+      </div>
     </div>
   );
 };

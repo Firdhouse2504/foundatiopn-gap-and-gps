@@ -51,6 +51,9 @@ const ParentDashboardView = lazy(() =>
 const TeacherDashboardView = lazy(() =>
   import('./views/TeacherDashboardView').then((m) => ({ default: m.TeacherDashboardView }))
 );
+const AccountProfileView = lazy(() =>
+  import('./components/AccountProfileView').then((m) => ({ default: m.AccountProfileView }))
+);
 const AdaptiveRemediationModal = lazy(() =>
   import('./views/AdaptiveRemediationModal').then((m) => ({ default: m.AdaptiveRemediationModal }))
 );
@@ -119,6 +122,7 @@ export default function App() {
     'MAIN' | 'PROFILE_SETUP' | 'SKILL_CHECK' | 'SKILL_RESULT'
   >('MAIN');
   const [currentTab, setCurrentTab] = useState<NavigationTab>('HOME');
+  const [showProfile, setShowProfile] = useState(false);
 
   // Keep latest authUser inside popstate listener
   const authUserRef = useRef<AuthUser | null>(null);
@@ -443,6 +447,7 @@ export default function App() {
     setAccessDeniedNotice(null);
     setStudentFlowView('MAIN');
     setCurrentTab('HOME');
+    setShowProfile(false);
 
     if (normalizedUser.role === 'STUDENT') {
       const bound = bindStudentToAuthUser(student, normalizedUser);
@@ -476,6 +481,7 @@ export default function App() {
     setShowMasteryCelebration(false);
     setStudentFlowView('MAIN');
     setCurrentTab('HOME');
+    setShowProfile(false);
     navigate('/login?role=STUDENT', { replace: true });
   };
 
@@ -534,7 +540,16 @@ export default function App() {
               activeSubject={authUser.role === 'STUDENT' ? student.activeSubject : undefined}
               onSwitchSubject={authUser.role === 'STUDENT' ? handleSwitchSubject : undefined}
               onLogout={handleLogout}
+              onOpenProfile={() => {
+                if (authUser.role === 'STUDENT') {
+                  setShowProfile(false);
+                  setCurrentTab('PROFILE');
+                } else {
+                  setShowProfile(true);
+                }
+              }}
               onNavigateHome={() => {
+                setShowProfile(false);
                 if (authUser.role === 'STUDENT') {
                   setCurrentTab('HOME');
                 } else {
@@ -612,22 +627,38 @@ export default function App() {
             />
           )}
 
-          {/* AUTHENTICATED: PARENT DASHBOARD (STRICTLY PARENT ROLE ONLY) */}
+          {/* AUTHENTICATED: PARENT DASHBOARD / PROFILE (STRICTLY PARENT ROLE ONLY) */}
           {authUser?.role === 'PARENT' && currentPath === '/parent' && (
-            <ParentDashboardView
-              student={headerStudent}
-              authUser={authUser}
-              onLogout={handleLogout}
-            />
+            showProfile ? (
+              <AccountProfileView
+                authUser={authUser}
+                onBackToDashboard={() => setShowProfile(false)}
+                onUserUpdated={(updated) => setAuthUser(updated)}
+              />
+            ) : (
+              <ParentDashboardView
+                student={headerStudent}
+                authUser={authUser}
+                onLogout={handleLogout}
+              />
+            )
           )}
 
-          {/* AUTHENTICATED: CLASS TEACHER DASHBOARD (STRICTLY TEACHER ROLE ONLY) */}
+          {/* AUTHENTICATED: CLASS TEACHER DASHBOARD / PROFILE (STRICTLY TEACHER ROLE ONLY) */}
           {authUser?.role === 'TEACHER' && currentPath === '/teacher' && (
-            <TeacherDashboardView
-              student={headerStudent}
-              authUser={authUser}
-              onLogout={handleLogout}
-            />
+            showProfile ? (
+              <AccountProfileView
+                authUser={authUser}
+                onBackToDashboard={() => setShowProfile(false)}
+                onUserUpdated={(updated) => setAuthUser(updated)}
+              />
+            ) : (
+              <TeacherDashboardView
+                student={headerStudent}
+                authUser={authUser}
+                onLogout={handleLogout}
+              />
+            )
           )}
 
           {/* AUTHENTICATED: STUDENT EXPERIENCE (STRICTLY STUDENT ROLE ONLY) */}
@@ -720,6 +751,11 @@ export default function App() {
                       onResetDemo={handleResetStudentProgress}
                       onLogout={handleLogout}
                       onToggleLanguage={handleLanguageChange}
+                      onBackToDashboard={() => setCurrentTab('HOME')}
+                      onUserUpdated={(updated) => {
+                        setAuthUser(updated);
+                        setStudent((prev) => bindStudentToAuthUser(prev, updated));
+                      }}
                     />
                   )}
                 </>

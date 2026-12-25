@@ -556,13 +556,15 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   );
 
   const openRequestsCount = portalRequests.filter((r) => r.status === 'OPEN').length;
+  const answeredRequestsCount = portalRequests.filter((r) => r.status === 'REPLIED').length;
+  const resolvedRequestsCount = portalRequests.filter((r) => r.status === 'RESOLVED').length;
 
   const tabs: Array<{ id: TeacherTab; label: string; icon: string; badge?: number }> = [
     { id: 'OVERVIEW', label: 'Class Overview', icon: 'dashboard' },
     { id: 'STUDENTS', label: 'Student Management', icon: 'groups' },
     {
       id: 'REQUESTS',
-      label: 'Requests & Messages',
+      label: 'Parent & Student Requests',
       icon: 'forum',
       badge: openRequestsCount || undefined,
     },
@@ -788,6 +790,47 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
                   ? `${summary.englishAttemptsCount} attempt${summary.englishAttemptsCount === 1 ? '' : 's'}`
                   : 'No English attempts yet'}
               </p>
+            </div>
+          </div>
+
+          {/* Dedicated Parent & Student Requests Summary Card (Separate from Account Approvals) */}
+          <div className="bg-white rounded-3xl border border-indigo-200 p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-lg">forum</span>
+                </span>
+                <h3 className="text-base font-black text-slate-900">Parent &amp; Student Requests</h3>
+              </div>
+              <p className="text-xs text-slate-500">
+                Real-time messages and support requests sent to you by assigned students and their linked parents.
+                Kept separate from Account Approvals and Parent–Child Link Requests.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <div className="px-3 py-2 rounded-2xl bg-amber-50 border border-amber-200 text-center min-w-[74px]">
+                <p className="text-lg font-black text-amber-800 leading-none">{openRequestsCount}</p>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 mt-1">Pending</p>
+              </div>
+              <div className="px-3 py-2 rounded-2xl bg-indigo-50 border border-indigo-200 text-center min-w-[74px]">
+                <p className="text-lg font-black text-indigo-800 leading-none">{answeredRequestsCount}</p>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 mt-1">Answered</p>
+              </div>
+              <div className="px-3 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-center min-w-[74px]">
+                <p className="text-lg font-black text-emerald-800 leading-none">{resolvedRequestsCount}</p>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 mt-1">Resolved</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playTapSound();
+                  setActiveTab('REQUESTS');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
+              >
+                <span>Open Requests</span>
+                <span className="material-symbols-outlined text-base">arrow_forward</span>
+              </button>
             </div>
           </div>
 
