@@ -85,6 +85,11 @@ function parseRoleParam(search: string): AccountRole {
   return 'STUDENT';
 }
 
+function isProfileQuery(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return (params.get('tab') || '').toLowerCase() === 'profile';
+}
+
 function roleToViewMode(role: AccountRole): UserRole {
   if (role === 'PARENT') return 'PARENT';
   if (role === 'TEACHER') return 'TEACHER';
@@ -121,8 +126,12 @@ export default function App() {
   const [studentFlowView, setStudentFlowView] = useState<
     'MAIN' | 'PROFILE_SETUP' | 'SKILL_CHECK' | 'SKILL_RESULT'
   >('MAIN');
-  const [currentTab, setCurrentTab] = useState<NavigationTab>('HOME');
-  const [showProfile, setShowProfile] = useState(false);
+  const [currentTab, setCurrentTab] = useState<NavigationTab>(() =>
+    isProfileQuery(window.location.search) ? 'PROFILE' : 'HOME'
+  );
+  const [showProfile, setShowProfile] = useState<boolean>(() =>
+    isProfileQuery(window.location.search)
+  );
 
   // Keep latest authUser inside popstate listener
   const authUserRef = useRef<AuthUser | null>(null);
@@ -183,6 +192,13 @@ export default function App() {
           setAccessDeniedNotice(null);
           navigate(allowedPath, { replace: true });
           return;
+        }
+        const wantsProfile = isProfileQuery(rawSearch);
+        if (normalizedRole === 'STUDENT') {
+          setShowProfile(false);
+          setCurrentTab((prev) => (wantsProfile ? 'PROFILE' : prev === 'PROFILE' ? 'HOME' : prev));
+        } else {
+          setShowProfile(wantsProfile);
         }
         setAccessDeniedNotice(null);
         setCurrentPath(cleanPath);
@@ -493,6 +509,13 @@ export default function App() {
     if (authUser.role === 'STUDENT') {
       const updated = { ...student, language: nextLang };
       handleUpdateStudent(updated);
+      const fbUser = getFirebaseUser();
+      if (fbUser?.emailVerified && fbUser.uid) {
+        void firestoreService.updateOwnStudentProfile(fbUser.uid, {
+          name: authUser.name || student.name,
+          language: nextLang,
+        });
+      }
     }
   };
 
@@ -540,21 +563,23 @@ export default function App() {
               activeSubject={authUser.role === 'STUDENT' ? student.activeSubject : undefined}
               onSwitchSubject={authUser.role === 'STUDENT' ? handleSwitchSubject : undefined}
               onLogout={handleLogout}
+              isProfileOpen={authUser.role === 'STUDENT' ? currentTab === 'PROFILE' : showProfile}
               onOpenProfile={() => {
                 if (authUser.role === 'STUDENT') {
                   setShowProfile(false);
                   setCurrentTab('PROFILE');
+                  navigate('/student?tab=profile');
                 } else {
                   setShowProfile(true);
+                  navigate(`${ROLE_DASHBOARD_PATH[authUser.role]}?tab=profile`);
                 }
               }}
               onNavigateHome={() => {
                 setShowProfile(false);
                 if (authUser.role === 'STUDENT') {
                   setCurrentTab('HOME');
-                } else {
-                  navigate(ROLE_DASHBOARD_PATH[authUser.role]);
                 }
+                navigate(ROLE_DASHBOARD_PATH[authUser.role]);
               }}
             />
           </Suspense>
@@ -632,7 +657,10 @@ export default function App() {
             showProfile ? (
               <AccountProfileView
                 authUser={authUser}
-                onBackToDashboard={() => setShowProfile(false)}
+                onBackToDashboard={() => {
+                  setShowProfile(false);
+                  navigate('/parent');
+                }}
                 onUserUpdated={(updated) => setAuthUser(updated)}
               />
             ) : (
@@ -649,7 +677,10 @@ export default function App() {
             showProfile ? (
               <AccountProfileView
                 authUser={authUser}
-                onBackToDashboard={() => setShowProfile(false)}
+                onBackToDashboard={() => {
+                  setShowProfile(false);
+                  navigate('/teacher');
+                }}
                 onUserUpdated={(updated) => setAuthUser(updated)}
               />
             ) : (
@@ -751,7 +782,10 @@ export default function App() {
                       onResetDemo={handleResetStudentProgress}
                       onLogout={handleLogout}
                       onToggleLanguage={handleLanguageChange}
-                      onBackToDashboard={() => setCurrentTab('HOME')}
+                      onBackToDashboard={() => {
+                        setCurrentTab('HOME');
+                        navigate('/student');
+                      }}
                       onUserUpdated={(updated) => {
                         setAuthUser(updated);
                         setStudent((prev) => bindStudentToAuthUser(prev, updated));
@@ -768,7 +802,13 @@ export default function App() {
         {/* Floating Bottom Navigation Bar (Strictly Student view only) */}
         {authUser?.role === 'STUDENT' && currentPath === '/student' && studentFlowView === 'MAIN' && (
           <Suspense fallback={null}>
-            <BottomNav currentTab={currentTab} onSelectTab={(tab) => setCurrentTab(tab)} />
+            <BottomNav
+              currentTab={currentTab}
+              onSelectTab={(tab) => {
+                setCurrentTab(tab);
+                navigate(tab === 'PROFILE' ? '/student?tab=profile' : '/student');
+              }}
+            />
           </Suspense>
         )}
 

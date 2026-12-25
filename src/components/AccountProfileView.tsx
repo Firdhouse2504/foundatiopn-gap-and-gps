@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { authService, AuthUser, ROLE_DISPLAY_LABEL } from '../services/authService';
 import { auth } from '../services/firebase';
-import { firestoreService, LiveParentChildBundle } from '../services/firestoreService';
+import {
+  firestoreService,
+  FirestoreParentLinkRecord,
+  FirestoreStudentRecord,
+  LiveParentChildBundle,
+} from '../services/firestoreService';
 import { soundService } from '../services/soundService';
 
 interface AccountProfileViewProps {
@@ -101,11 +106,16 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
   embedded = false,
 }) => {
   const [fsProfile, setFsProfile] = useState<FirestoreOwnProfile | null>(null);
+  const [fsStudent, setFsStudent] = useState<FirestoreStudentRecord | null>(null);
+  const [fsStudentParentLinks, setFsStudentParentLinks] = useState<FirestoreParentLinkRecord[]>([]);
   const [studentDetails, setStudentDetails] = useState<StudentDetailsPayload | null>(null);
   const [teacherStudents, setTeacherStudents] = useState<TeacherStudentRow[]>([]);
   const [serverParentChildren, setServerParentChildren] = useState<ParentChildRow[]>([]);
   const [liveParentBundles, setLiveParentBundles] = useState<LiveParentChildBundle[]>([]);
   const [isLoadingDetails, setIsLoadingDetails] = useState(true);
+  const [fbAuthUid, setFbAuthUid] = useState<string>(() =>
+    auth.currentUser?.emailVerified ? auth.currentUser.uid : ''
+  );
 
   // Edit state (permitted personal details only: name, phone, language)
   const [isEditing, setIsEditing] = useState(false);
@@ -119,8 +129,15 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     null
   );
 
-  const activeFbUid =
-    (auth.currentUser?.emailVerified ? auth.currentUser.uid : '') || authUser.firebaseUid || '';
+  // Track Firebase Auth hydration so refreshing directly on Profile always loads Firestore docs
+  useEffect(() => {
+    const unsub = auth.onAuthStateChanged((user) => {
+      setFbAuthUid(user?.emailVerified ? user.uid : '');
+    });
+    return () => unsub();
+  }, []);
+
+  const activeFbUid = fbAuthUid || authUser.firebaseUid || '';
 
   useEffect(() => {
     let cancelled = false;
@@ -128,9 +145,9 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
 
     const tasks: Array<Promise<any>> = [];
 
-    if (activeFbUid && auth.currentUser?.uid === activeFbUid) {
+    if (fbAuthUid && auth.currentUser?.uid === fbAuthUid) {
       tasks.push(
-        firestoreService.getOwnUserProfile(activeFbUid).then((prof) => {
+        firestoreService.getOwnUserProfile(fbAuthUid).then((prof) => {
           if (cancelled || !prof) return;
           setFsProfile(prof);
           if (!isEditing) {
@@ -142,6 +159,25 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     }
 
     if (authUser.role === 'STUDENT') {
+      if (fbAuthUid && auth.currentUser?.uid === fbAuthUid) {
+        tasks.push(
+          firestoreService.getOwnStudentProfile(fbAuthUid).then((stuDoc) => {
+            if (cancelled || !stuDoc) return;
+            setFsStudent(stuDoc);
+            if (!isEditing) {
+              if (stuDoc.name) setDraftName(stuDoc.name);
+              if (stuDoc.language) {
+                setDraftLanguage(stuDoc.language === 'Hindi' ? 'Hindi' : 'English');
+              }
+            }
+          })
+        );
+        tasks.push(
+          firestoreService.getOwnStudentParentLinks(fbAuthUid).then((links) => {
+            if (!cancelled) setFsStudentParentLinks(links);
+          })
+        );
+      }
       tasks.push(
         authService
           .getStudentMyProfileDetails()
@@ -191,7 +227,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [authUser.id, authUser.role, activeFbUid]);
+  }, [authUser.id, authUser.role, fbAuthUid]);
 
   // Real-time parent-child links so newly approved links show immediately on Parent Profile
   useEffect(() => {
@@ -208,7 +244,9 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
   // Sync draft defaults when switching users or canceling edit
   useEffect(() => {
     if (!isEditing) {
-      setDraftName(fsProfile?.name || authUser.name || '');
+      setDraftName(
+        (authUser.role === 'STUDENT' ? fsStudent?.name : '') || fsProfile?.name || authUser.name || ''
+      );
       setDraftPhone(
         typeof fsProfile?.phone === 'string'
           ? fsProfile.phone
@@ -216,9 +254,41 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
           ? authUser.phone
           : ''
       );
-      setDraftLanguage(authUser.language === 'Hindi' ? 'Hindi' : 'English');
+      const savedLang =
+        authUser.language || (authUser.role === 'STUDENT' ? fsStudent?.language : undefined);
+      setDraftLanguage(savedLang === 'Hindi' ? 'Hindi' : 'English');
     }
-  }, [authUser.name, authUser.phone, authUser.language, fsProfile?.name, fsProfile?.phone, isEditing]);
+  }, [
+    authUser.name,
+    authUser.phone,
+    authUser.language,
+    authUser.role,
+    fsProfile?.name,
+    fsProfile?.phone,
+    fsStudent?.name,
+    fsStudent?.language,
+    isEditing,
+  ]);
+
+  const mergedStudentParents = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; email: string; status?: string }>();
+    (studentDetails?.linkedParents || []).forEach((p) => {
+      const key = (p.email || p.id || p.name).toLowerCase();
+      map.set(key, p);
+    });
+    fsStudentParentLinks.forEach((l) => {
+      const key = (l.parentEmail || l.parentUid || l.parentName).toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: l.parentUid,
+          name: l.parentName || 'Parent',
+          email: l.parentEmail || '',
+          status: 'LINKED',
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [studentDetails?.linkedParents, fsStudentParentLinks]);
 
   const mergedParentChildren = useMemo<ParentChildRow[]>(() => {
     const map = new Map<string, ParentChildRow>();
@@ -253,7 +323,8 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
     return Array.from(set).sort();
   }, [teacherStudents]);
 
-  const displayName = fsProfile?.name || authUser.name;
+  const displayName =
+    (authUser.role === 'STUDENT' ? fsStudent?.name : '') || fsProfile?.name || authUser.name;
   const displayEmail = fsProfile?.email || authUser.email;
   const displayPhone = (fsProfile?.phone ?? authUser.phone ?? '').trim();
   const displayStatus = fsProfile?.accountStatus || authUser.status || 'ACTIVE';
@@ -261,8 +332,20 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
   const displayVerified =
     fsProfile?.emailVerified !== undefined ? fsProfile.emailVerified : Boolean(authUser.emailVerified);
   const displayProvider = fsProfile?.authProvider || authUser.authProvider;
-  const displayCreatedAt = fsProfile?.createdAt || authUser.createdAt;
+  const displayCreatedAt = fsProfile?.createdAt || fsStudent?.createdAt || authUser.createdAt;
   const displayLastLoginAt = fsProfile?.lastLoginAt || authUser.lastLoginAt;
+  const displayLanguage =
+    authUser.language || (authUser.role === 'STUDENT' ? fsStudent?.language : undefined) || 'English';
+  const displayStudentId = fsStudent?.studentId || studentDetails?.studentId || authUser.id;
+  const displayStudentGrade = fsStudent?.grade || studentDetails?.grade || authUser.grade || '—';
+  const displayStudentSection =
+    fsStudent?.section || studentDetails?.section || fsProfile?.section || authUser.section || '';
+  const displayStudentTeacher =
+    studentDetails?.assignedTeacher?.name ||
+    fsStudent?.teacherName ||
+    fsProfile?.assignedTeacherName ||
+    authUser.assignedTeacherName ||
+    '';
 
   const roleEmoji =
     authUser.role === 'TEACHER' ? '👩‍🏫' : authUser.role === 'PARENT' ? '👨‍👩‍👧' : '👦';
@@ -293,9 +376,11 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
       });
 
       let firestoreSaved = false;
+      let studentDocSaved = false;
       let firestoreError: string | undefined;
       if (auth.currentUser?.emailVerified && auth.currentUser.uid) {
-        const fsResult = await firestoreService.updateOwnUserProfile(auth.currentUser.uid, {
+        const uid = auth.currentUser.uid;
+        const fsResult = await firestoreService.updateOwnUserProfile(uid, {
           name: cleanedName,
           phone: cleanedPhone,
         });
@@ -303,14 +388,30 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
         firestoreError = fsResult.error;
         if (fsResult.saved) {
           setFsProfile((prev) => ({
-            ...(prev || { uid: auth.currentUser!.uid }),
+            ...(prev || { uid }),
             name: cleanedName,
             phone: cleanedPhone,
           }));
         }
+
+        // Also update the existing Firestore `/students/{uid}` document for Student accounts
+        if (authUser.role === 'STUDENT') {
+          const stuResult = await firestoreService.updateOwnStudentProfile(uid, {
+            name: cleanedName,
+            language: draftLanguage,
+          });
+          studentDocSaved = stuResult.saved;
+          if (stuResult.saved) {
+            setFsStudent((prev) =>
+              prev ? { ...prev, name: cleanedName, language: draftLanguage } : prev
+            );
+          } else if (stuResult.exists && stuResult.error) {
+            firestoreError = firestoreError || stuResult.error;
+          }
+        }
       }
 
-      if (!updatedServerUser && !firestoreSaved) {
+      if (!updatedServerUser && !firestoreSaved && !studentDocSaved) {
         setSaveMessage({
           type: 'error',
           text: firestoreError || 'Could not save profile changes. Please try again.',
@@ -325,7 +426,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
       onUserUpdated(nextUser);
       soundService.playSuccessChime();
       setIsEditing(false);
-      if (auth.currentUser?.emailVerified && !firestoreSaved) {
+      if (auth.currentUser?.emailVerified && !firestoreSaved && !studentDocSaved) {
         setSaveMessage({
           type: 'error',
           text: `Saved to server, but Cloud Firestore could not confirm the update: ${
@@ -335,7 +436,10 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
       } else {
         setSaveMessage({
           type: 'success',
-          text: 'Your profile details have been saved.',
+          text:
+            authUser.role === 'STUDENT' && studentDocSaved
+              ? 'Your profile changes have been saved to your student record.'
+              : 'Your profile details have been saved.',
         });
       }
     } catch (err: any) {
@@ -536,13 +640,11 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
           {authUser.role === 'STUDENT' && (
             <>
               <DetailRow label="Username" value={studentDetails?.username || authUser.username || '—'} />
-              <DetailRow label="Student ID" value={studentDetails?.studentId || authUser.id} mono />
+              <DetailRow label="Student ID" value={displayStudentId} mono />
               <DetailRow
                 label="Class & Section"
-                value={`${studentDetails?.grade || authUser.grade || '—'}${
-                  studentDetails?.section || authUser.section
-                    ? ` - Section ${studentDetails?.section || authUser.section}`
-                    : ''
+                value={`${displayStudentGrade}${
+                  displayStudentSection ? ` - Section ${displayStudentSection}` : ''
                 }`}
               />
               {displayPhone && <DetailRow label="Phone Number" value={displayPhone} />}
@@ -551,7 +653,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
           {authUser.role === 'TEACHER' && (
             <DetailRow label="Teacher ID" value={authUser.id} mono />
           )}
-          <DetailRow label="Preferred Language" value={authUser.language || 'English'} />
+          <DetailRow label="Preferred Language" value={displayLanguage} />
           <DetailRow label="Role" value={ROLE_DISPLAY_LABEL[authUser.role]} />
         </div>
       </div>
@@ -615,23 +717,21 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <DetailRow
               label="Assigned Class Teacher"
-              value={
-                studentDetails?.assignedTeacher?.name ||
-                authUser.assignedTeacherName ||
-                'Assignment pending'
-              }
+              value={displayStudentTeacher || 'Assignment pending'}
             />
             <DetailRow
               label="Linked Parent(s)"
               value={
-                isLoadingDetails && !studentDetails
+                isLoadingDetails && mergedStudentParents.length === 0
                   ? 'Loading...'
-                  : studentDetails && studentDetails.linkedParents.length > 0
-                  ? studentDetails.linkedParents.map((p) => (
-                      <div key={p.id} className="text-sm font-bold text-slate-900">
+                  : mergedStudentParents.length > 0
+                  ? mergedStudentParents.map((p) => (
+                      <div key={`${p.id}-${p.email || p.name}`} className="text-sm font-bold text-slate-900">
                         {p.name}
                         {p.email && (
-                          <span className="block text-xs font-normal text-slate-600">{p.email}</span>
+                          <span className="block text-xs font-normal text-slate-600 break-all">
+                            {p.email}
+                          </span>
                         )}
                       </div>
                     ))

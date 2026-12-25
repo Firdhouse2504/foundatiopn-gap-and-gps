@@ -1039,6 +1039,97 @@ class FirestoreService {
     }
   }
 
+  /**
+   * Read the authenticated student's own existing `/students/{uid}` document.
+   * Never creates a duplicate student record.
+   */
+  public async getOwnStudentProfile(uid?: string | null): Promise<FirestoreStudentRecord | null> {
+    const activeUid = uid || auth.currentUser?.uid;
+    if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return null;
+    try {
+      const snap = await getDoc(doc(db, 'students', activeUid));
+      if (!snap.exists()) return null;
+      return {
+        id: snap.id,
+        ...(snap.data() as Omit<FirestoreStudentRecord, 'id'>),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Update ONLY owner-permitted personal fields (`name`, `language`) on the existing
+   * `/students/{uid}` Firestore document without creating duplicates or changing roles/scores/assignments.
+   */
+  public async updateOwnStudentProfile(
+    uid: string,
+    updates: { name: string; language: 'English' | 'Hindi' }
+  ): Promise<{ saved: boolean; exists: boolean; error?: string }> {
+    const activeUid = this.isReadyForWrites();
+    if (!activeUid || activeUid !== uid) {
+      return {
+        saved: false,
+        exists: false,
+        error: 'Please sign in with your verified account to update your student profile.',
+      };
+    }
+    const safeName = clampString(updates.name, 100, '');
+    if (safeName.length < 2) {
+      return { saved: false, exists: false, error: 'Full name must be at least 2 characters.' };
+    }
+    const safeLanguage = updates.language === 'Hindi' ? 'Hindi' : 'English';
+    try {
+      const ref = doc(db, 'students', activeUid);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        return { saved: false, exists: false };
+      }
+      const existingData = snap.data() || {};
+      if (existingData.ownerId && existingData.ownerId !== activeUid) {
+        return {
+          saved: false,
+          exists: true,
+          error: 'Student record ownership mismatch.',
+        };
+      }
+      await updateDoc(ref, {
+        name: safeName,
+        language: safeLanguage,
+        updatedAt: serverTimestamp(),
+      });
+      return { saved: true, exists: true };
+    } catch (err: any) {
+      return {
+        saved: false,
+        exists: true,
+        error: err?.message || 'Could not update your Firestore student document.',
+      };
+    }
+  }
+
+  /**
+   * Read parent link records strictly for the authenticated student (`studentUid == auth.uid`).
+   * Permitted by firestore.rules for verified students.
+   */
+  public async getOwnStudentParentLinks(studentUid?: string | null): Promise<FirestoreParentLinkRecord[]> {
+    const activeUid = studentUid || auth.currentUser?.uid;
+    if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid || !auth.currentUser.emailVerified) {
+      return [];
+    }
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'parentStudentLinks'), where('studentUid', '==', activeUid), limit(20))
+      );
+      return snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FirestoreParentLinkRecord, 'id'>),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   public async markUserOffline(uid?: string | null): Promise<void> {
     const activeUid = uid || auth.currentUser?.uid;
     if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return;
