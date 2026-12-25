@@ -360,6 +360,11 @@ function getConfiguredAdminEmails(): Set<string> {
   return new Set(list);
 }
 
+export function isConfiguredAdminEmail(email: string): boolean {
+  const normalized = normalizeEmail(email);
+  return Boolean(normalized) && getConfiguredAdminEmails().has(normalized);
+}
+
 export function isAdminUser(user: StoredUser | SafeUser | null | undefined): boolean {
   if (!user || user.role !== 'TEACHER' || user.status !== 'ACTIVE') return false;
   if (user.isAdmin === true) return true;

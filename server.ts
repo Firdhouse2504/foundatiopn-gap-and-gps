@@ -10,6 +10,7 @@ import {
   verifyPassword,
   safeEqualString,
   isAdminUser,
+  isConfiguredAdminEmail,
   sanitizeSection,
   toSafeUser,
 } from './server/authStore';
@@ -1217,9 +1218,50 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
     }
 
+    // Recover bootstrapped owner Teacher account (strictly verified email in configured admin allowlist)
+    if (!userRecord && verifiedToken.emailVerified && isConfiguredAdminEmail(verifiedToken.email)) {
+      const ownerRes = authStore.linkOrCreateFirebaseEmailUser({
+        firebaseUid: verifiedToken.uid,
+        name: verifiedToken.name || verifiedToken.email.split('@')[0] || 'Class Teacher',
+        email: verifiedToken.email,
+        emailVerified: true,
+        role: 'TEACHER',
+        status: 'ACTIVE',
+        approvedBy: 'INITIAL_BOOTSTRAP',
+      });
+      if (ownerRes.user) {
+        userRecord = authStore.getUserById(ownerRes.user.id);
+      }
+    }
+
+    // Recover account if a teacher-issued invitation was already claimed by this exact Firebase UID
+    if (!userRecord) {
+      const claimed = invitationStore.findByClaimedFirebaseUid(verifiedToken.uid);
+      if (claimed && claimed.status !== 'REVOKED' && claimed.status !== 'EXPIRED') {
+        const invRes = authStore.linkOrCreateFirebaseEmailUser({
+          firebaseUid: verifiedToken.uid,
+          name: verifiedToken.name || claimed.intendedName || verifiedToken.email.split('@')[0] || 'Learner',
+          email: verifiedToken.email,
+          emailVerified: true,
+          role: claimed.role,
+          status: 'ACTIVE',
+          grade: claimed.role === 'STUDENT' ? claimed.grade : undefined,
+          section: claimed.section,
+          assignedTeacherId: claimed.teacherId,
+          inviteId: claimed.id,
+          approvedBy: claimed.teacherName,
+        });
+        if (invRes.user) {
+          userRecord = authStore.getUserById(invRes.user.id);
+        }
+      }
+    }
+
     if (!userRecord) {
       return res.status(404).json({
-        error: 'No Foundation Gap account found for this email. Please register first using your teacher-provided code.',
+        needsProfileSetup: true,
+        error:
+          'No Foundation Gap account found for this email. Complete your registration below (Students and Parents need their teacher’s class code; Teachers do not).',
       });
     }
 

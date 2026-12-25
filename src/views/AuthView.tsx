@@ -387,6 +387,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
           const code = fbErr?.code || '';
+          if (fbErr?.needsProfileSetup) {
+            soundService.playTapSound();
+            setMode('REGISTER');
+            setEmail(identifier);
+            setInfoMsg(
+              selectedRole === 'TEACHER'
+                ? 'Your email sign-in worked! Please finish creating your Class Teacher profile below.'
+                : 'Your email sign-in worked! Please enter your name and teacher-provided class code below to finish setup.'
+            );
+            setErrorMsg(null);
+            return;
+          }
           if (
             code === 'auth/user-not-found' ||
             code === 'auth/invalid-credential' ||
@@ -436,7 +448,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
       try {
         fbUser = await registerWithFirebaseEmail(email, password, name);
       } catch (fbRegErr: any) {
-        if (fbRegErr?.code === 'auth/operation-not-allowed') {
+        if (fbRegErr?.code === 'auth/email-already-in-use') {
+          // Prove ownership of the existing Firebase account with the entered password, then complete profile registration
+          fbUser = await signInWithFirebaseEmail(email, password);
+        } else if (fbRegErr?.code === 'auth/operation-not-allowed') {
           // Email/Password isn't enabled in Firebase Console yet — register securely via the app's backend auth store
           const fallbackRes = await authService.register({
             name: name.trim(),
@@ -468,8 +483,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
             onAuthSuccess(fallbackRes.user, fallbackRes.redirectTo);
           }
           return;
+        } else {
+          throw fbRegErr;
         }
-        throw fbRegErr;
       }
 
       const idToken = await fbUser.getIdToken(true);

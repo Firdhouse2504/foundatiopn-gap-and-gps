@@ -575,6 +575,7 @@ class AuthService {
       const err: any = new Error(res.data?.error || 'Sign-in failed.');
       err.status = res.status;
       err.emailVerificationRequired = Boolean(res.data?.emailVerificationRequired);
+      err.needsProfileSetup = Boolean(res.data?.needsProfileSetup);
       throw err;
     }
     return {
