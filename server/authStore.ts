@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { isServerlessRuntime, resolveDataDir } from './dataPaths';
+import type { FirestoreUserProfile } from './firestoreUserClient';
 
 export type AccountRole = 'STUDENT' | 'PARENT' | 'TEACHER';
 export type AccountStatus = 'ACTIVE' | 'PENDING' | 'REJECTED';
@@ -294,6 +295,13 @@ function loadDb(): AuthDatabaseSchema {
       parentStudentLinks: Array.isArray(parsed.parentStudentLinks) ? parsed.parentStudentLinks : [],
     };
   } catch {
+    // Preserve unreadable file for recovery instead of silently overwriting it on the next save.
+    try {
+      const backupFile = `${DB_FILE}.corrupt.${Date.now()}.bak`;
+      fs.copyFileSync(DB_FILE, backupFile);
+    } catch {
+      // Ignore backup error if filesystem cannot copy
+    }
     return {
       version: 2,
       users: [],
@@ -609,25 +617,31 @@ class AuthStore {
   }
 
   public hasActiveTeacher(): boolean {
+    this.reloadDbIfChanged();
     return this.db.users.some((u) => u.role === 'TEACHER' && u.status === 'ACTIVE');
   }
 
   public getUserById(userId: string): StoredUser | undefined {
+    this.reloadDbIfChanged();
     return this.db.users.find((u) => u.id === userId);
   }
 
   public getUserByEmail(email: string): StoredUser | undefined {
+    this.reloadDbIfChanged();
     const normalized = normalizeEmail(email);
-    return this.db.users.find((u) => u.email === normalized);
+    if (!normalized) return undefined;
+    return this.db.users.find((u) => normalizeEmail(u.email) === normalized);
   }
 
   public getUserByUsername(username: string): StoredUser | undefined {
+    this.reloadDbIfChanged();
     const normalized = normalizeUsername(username);
     if (!normalized) return undefined;
     return this.db.users.find((u) => u.username && normalizeUsername(u.username) === normalized);
   }
 
   public getUserByIdentifier(identifier: string): StoredUser | undefined {
+    this.reloadDbIfChanged();
     const trimmed = String(identifier || '').trim();
     if (!trimmed) return undefined;
     if (trimmed.includes('@')) {
@@ -637,13 +651,96 @@ class AuthStore {
     if (byUsername) return byUsername;
     // Fallback: match email local part ONLY if it uniquely identifies one user
     const lower = trimmed.toLowerCase();
-    const matches = this.db.users.filter((u) => u.email.split('@')[0] === lower);
+    const matches = this.db.users.filter((u) => normalizeEmail(u.email).split('@')[0] === lower);
     return matches.length === 1 ? matches[0] : undefined;
   }
 
   public getUserByFirebaseUid(firebaseUid: string): StoredUser | undefined {
-    if (!firebaseUid) return undefined;
-    return this.db.users.find((u) => u.firebaseUid === firebaseUid);
+    this.reloadDbIfChanged();
+    const target = String(firebaseUid || '').trim();
+    if (!target) return undefined;
+    return this.db.users.find((u) => u.firebaseUid && u.firebaseUid.trim() === target);
+  }
+
+  /**
+   * Restores or reconciles an existing account record from Cloud Firestore (`/users/{uid}`)
+   * when a cold serverless container lacks the local JSON mirror.
+   * Never creates duplicates, overwrites passwords, or changes an existing user's role.
+   */
+  public restoreFromFirestoreProfile(profile: FirestoreUserProfile): {
+    user: StoredUser;
+    restored: boolean;
+  } {
+    this.reloadDbIfChanged();
+    const email = normalizeEmail(profile.email);
+    const existing = this.getUserByFirebaseUid(profile.uid) || this.getUserByEmail(email);
+    const now = new Date().toISOString();
+
+    if (existing) {
+      let dirty = false;
+      if (!existing.firebaseUid) {
+        existing.firebaseUid = profile.uid;
+        dirty = true;
+      }
+      if (profile.photoURL && !existing.photoURL) {
+        existing.photoURL = profile.photoURL;
+        dirty = true;
+      }
+      if (profile.emailVerified && !existing.emailVerified) {
+        existing.emailVerified = true;
+        dirty = true;
+      }
+      if (!existing.assignedTeacherUid && profile.assignedTeacherUid) {
+        existing.assignedTeacherUid = profile.assignedTeacherUid;
+        dirty = true;
+      }
+      if (!existing.assignedTeacherName && profile.assignedTeacherName) {
+        existing.assignedTeacherName = profile.assignedTeacherName;
+        dirty = true;
+      }
+      if (!existing.section && profile.section) {
+        existing.section = sanitizeSection(profile.section);
+        dirty = true;
+      }
+      if (dirty) {
+        existing.updatedAt = now;
+        this.reconcileRelationships();
+        this.persist();
+      }
+      return { user: existing, restored: false };
+    }
+
+    const prefix = profile.role.toLowerCase();
+    const restoredUser: StoredUser = {
+      id: `${prefix}-fb-${profile.uid.slice(0, 24)}`,
+      firebaseUid: profile.uid,
+      name: profile.name.trim().slice(0, 80) || email.split('@')[0] || 'Learner',
+      email,
+      photoURL: profile.photoURL,
+      authProvider: profile.authProvider,
+      emailVerified: profile.emailVerified ?? profile.authProvider === 'google.com',
+      registrationStatus:
+        profile.registrationStatus ||
+        (profile.accountStatus === 'ACTIVE' ? 'ACTIVE' : 'PENDING_VERIFICATION'),
+      passwordHash: '', // Firebase Auth owns credentials — never store passwords
+      salt: '',
+      role: profile.role,
+      status: profile.accountStatus,
+      grade: profile.role === 'STUDENT' ? 'Class 5' : undefined,
+      section: sanitizeSection(profile.section),
+      language: 'English',
+      assignedTeacherUid: profile.assignedTeacherUid,
+      assignedTeacherName: profile.assignedTeacherName,
+      linkedStudentIds: [],
+      createdAt: profile.createdAt || now,
+      lastLoginAt: profile.lastLoginAt || now,
+      updatedAt: now,
+    };
+
+    this.db.users.push(restoredUser);
+    this.reconcileRelationships();
+    this.persist();
+    return { user: restoredUser, restored: true };
   }
 
   public touchLastLogin(userId: string): SafeUser | null {

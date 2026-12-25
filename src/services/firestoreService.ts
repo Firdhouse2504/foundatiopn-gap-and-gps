@@ -549,9 +549,9 @@ class FirestoreService {
       photoURL?: string;
     },
     authProvider: 'google.com' | 'password' = 'google.com'
-  ): Promise<void> {
-    if (!fbUser || !fbUser.uid || !fbUser.email || !fbUser.emailVerified) return;
-    if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) return;
+  ): Promise<boolean> {
+    if (!fbUser || !fbUser.uid || !fbUser.email || !fbUser.emailVerified) return false;
+    if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) return false;
 
     const uid = fbUser.uid;
     const ref = doc(db, 'users', uid);
@@ -576,31 +576,35 @@ class FirestoreService {
         await setDoc(ref, {
           uid,
           name: safeName,
-          email: fbUser.email,
+          email: fbUser.email.trim().toLowerCase(),
           photoURL: safePhoto,
           role: appUser.role,
           authProvider,
           loginStatus: 'Online',
           accountStatus: createStatus,
+          emailVerified: true,
+          registrationStatus: 'ACTIVE',
           createdAt: serverTimestamp(),
           lastLoginAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } else {
         const existingData = snap.data() || {};
-        if (existingData.uid && existingData.uid !== uid) return;
+        if (existingData.uid && existingData.uid !== uid) return false;
         await updateDoc(ref, {
           name: safeName,
           photoURL: safePhoto,
           authProvider,
           loginStatus: 'Online',
+          emailVerified: true,
           lastLoginAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
+      return true;
     } catch {
       // Server auth store remains authoritative; skip silently if Firestore rules deny (e.g. non-bootstrapped teacher)
-      return;
+      return false;
     }
   }
 

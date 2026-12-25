@@ -25,6 +25,10 @@ import {
   LoginDeviceType,
 } from './server/loginActivityStore';
 import { verifyFirebaseIdToken } from './server/firebaseTokenVerifier';
+import {
+  fetchFirestoreUserProfile,
+  upsertFirestoreUserProfile,
+} from './server/firestoreUserClient';
 import { cheersStore, PREDEFINED_CHEERS } from './server/cheersStore';
 import { invitationStore, InviteRole } from './server/invitationStore';
 
@@ -747,6 +751,20 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
     }
 
+    // Check permanent Firestore profile if local store (e.g., cold serverless container) doesn't have this account yet
+    if (
+      !authStore.getUserByFirebaseUid(verifiedToken.uid) &&
+      !authStore.getUserByEmail(verifiedToken.email)
+    ) {
+      const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
+      if (
+        firestoreProfile &&
+        normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
+      ) {
+        authStore.restoreFromFirestoreProfile(firestoreProfile);
+      }
+    }
+
     // Reuse existing account by Firebase UID or verified email to prevent duplicates
     const result = authStore.linkOrCreateGoogleUser({
       firebaseUid: verifiedToken.uid,
@@ -763,6 +781,24 @@ export async function createApp(options: CreateAppOptions = {}) {
     if (result.error || !result.user) {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Google sign-in failed.' });
     }
+
+    const confirmedGoogleUser =
+      authStore.getUserByFirebaseUid(verifiedToken.uid) ||
+      authStore.getUserByEmail(verifiedToken.email);
+    if (!confirmedGoogleUser) {
+      return res.status(500).json({ error: 'Account could not be saved right now. Please try again.' });
+    }
+
+    // Sync permanent profile in Cloud Firestore using caller's verified ID token (strictly under firestore.rules)
+    await upsertFirestoreUserProfile(idToken, {
+      uid: verifiedToken.uid,
+      name: confirmedGoogleUser.name,
+      email: verifiedToken.email,
+      photoURL: confirmedGoogleUser.photoURL || verifiedToken.photoURL,
+      role: confirmedGoogleUser.role,
+      authProvider: 'google.com',
+      emailVerified: true,
+    });
 
     const userRecord = authStore.getUserById(result.user.id)!;
 
@@ -1006,6 +1042,20 @@ export async function createApp(options: CreateAppOptions = {}) {
       approvedBy = 'SELF_REGISTERED';
     }
 
+    // Check permanent Firestore profile first so cold serverless containers never create duplicates
+    if (
+      !authStore.getUserByFirebaseUid(verifiedToken.uid) &&
+      !authStore.getUserByEmail(verifiedToken.email)
+    ) {
+      const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
+      if (
+        firestoreProfile &&
+        normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
+      ) {
+        authStore.restoreFromFirestoreProfile(firestoreProfile);
+      }
+    }
+
     const result = authStore.linkOrCreateFirebaseEmailUser({
       firebaseUid: verifiedToken.uid,
       username: typeof req.body?.username === 'string' ? req.body.username : undefined,
@@ -1026,7 +1076,28 @@ export async function createApp(options: CreateAppOptions = {}) {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed.' });
     }
 
-    const userRecord = authStore.getUserById(result.user.id)!;
+    const userRecord =
+      authStore.getUserById(result.user.id) ||
+      authStore.getUserByEmail(verifiedToken.email);
+    if (!userRecord) {
+      return res.status(500).json({
+        error: 'Could not confirm that your account was saved. Please try again.',
+      });
+    }
+
+    // Best-effort permanent Firestore write using the caller's own verified ID token (enforced by firestore.rules)
+    let firestoreSynced = false;
+    if (verifiedToken.emailVerified) {
+      const fsSync = await upsertFirestoreUserProfile(idToken, {
+        uid: verifiedToken.uid,
+        name: userRecord.name,
+        email: verifiedToken.email,
+        role: userRecord.role,
+        authProvider: 'password',
+        emailVerified: true,
+      });
+      firestoreSynced = fsSync.saved;
+    }
 
     // Create initial StudentStateRecord for new students
     if (result.isNew && userRecord.role === 'STUDENT' && !studentRecords[userRecord.id]) {
@@ -1090,6 +1161,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     const { passwordHash: _ph, salt: _s, ...safeUser } = freshUser;
     return res.json({
       success: true,
+      accountSaved: true,
+      firestoreSynced,
       user: safeUser,
       sessionId: session.sessionId,
       redirectTo: getDashboardRouteForRole(freshUser.role),
@@ -1132,6 +1205,18 @@ export async function createApp(options: CreateAppOptions = {}) {
       authStore.getUserByFirebaseUid(verifiedToken.uid) ||
       authStore.getUserByEmail(verifiedToken.email);
 
+    // Recover permanent account record from Cloud Firestore when local store lacks it (e.g., cold serverless start)
+    if (!userRecord) {
+      const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
+      if (
+        firestoreProfile &&
+        normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
+      ) {
+        const restored = authStore.restoreFromFirestoreProfile(firestoreProfile);
+        userRecord = restored.user;
+      }
+    }
+
     if (!userRecord) {
       return res.status(404).json({
         error: 'No Foundation Gap account found for this email. Please register first using your teacher-provided code.',
@@ -1163,6 +1248,17 @@ export async function createApp(options: CreateAppOptions = {}) {
       emailVerified: true,
       role: userRecord.role,
       status: userRecord.status,
+    });
+
+    // Keep permanent Cloud Firestore /users/{uid} record in sync (non-blocking if rules deny)
+    await upsertFirestoreUserProfile(idToken, {
+      uid: verifiedToken.uid,
+      name: userRecord.name,
+      email: verifiedToken.email,
+      photoURL: userRecord.photoURL,
+      role: userRecord.role,
+      authProvider: 'password',
+      emailVerified: true,
     });
 
     const claimedInvite = invitationStore.findByClaimedFirebaseUid(verifiedToken.uid);

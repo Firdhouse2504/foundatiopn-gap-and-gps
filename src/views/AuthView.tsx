@@ -205,7 +205,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         expectedRole: selectedRole,
       });
       if (res.user && res.redirectTo) {
-        void firestoreService.syncAuthenticatedUser(
+        await firestoreService.syncAuthenticatedUser(
           current,
           {
             name: res.user.name,
@@ -245,7 +245,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       });
 
       if (res.user) {
-        void firestoreService.syncAuthenticatedUser(
+        await firestoreService.syncAuthenticatedUser(
           fbUser,
           {
             name: res.user.name,
@@ -365,7 +365,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             expectedRole: selectedRole,
           });
           if (res.user && res.redirectTo) {
-            void firestoreService.syncAuthenticatedUser(
+            await firestoreService.syncAuthenticatedUser(
               fbUser,
               {
                 name: res.user.name,
@@ -508,6 +508,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
 
       if (res.user && res.redirectTo) {
+        await firestoreService.syncAuthenticatedUser(
+          fbUser,
+          {
+            name: res.user.name,
+            role: res.user.role,
+            status: res.user.status,
+            photoURL: res.user.photoURL,
+          },
+          'password'
+        );
         soundService.playSuccessChime();
         onAuthSuccess(res.user, res.redirectTo);
       }
