@@ -364,7 +364,7 @@ service cloud.firestore {
         && !('section' in incoming())
         && (
           (incoming().role == 'STUDENT' && incoming().accountStatus == 'ACTIVE') ||
-          (incoming().role == 'PARENT' && incoming().accountStatus == 'PENDING') ||
+          (incoming().role == 'PARENT' && incoming().accountStatus in ['ACTIVE', 'PENDING']) ||
           (incoming().role == 'TEACHER' && incoming().accountStatus == 'ACTIVE')
         );
       allow update: if isValidId(userUid)

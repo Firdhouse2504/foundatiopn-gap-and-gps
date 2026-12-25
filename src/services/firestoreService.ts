@@ -567,9 +567,9 @@ class FirestoreService {
       if (!snap.exists()) {
         // Match firestore.rules role/accountStatus invariants strictly
         const createStatus =
-          appUser.role === 'STUDENT'
+          appUser.role === 'STUDENT' || appUser.role === 'TEACHER'
             ? 'ACTIVE'
-            : appUser.role === 'TEACHER'
+            : appUser.status === 'ACTIVE'
             ? 'ACTIVE'
             : 'PENDING';
 

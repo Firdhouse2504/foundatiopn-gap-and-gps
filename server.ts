@@ -867,6 +867,10 @@ export async function createApp(options: CreateAppOptions = {}) {
       deviceTypeRaw === 'mobile' || deviceTypeRaw === 'tablet' ? deviceTypeRaw : 'desktop';
     const browser = String(req.body?.browser || 'Browser').replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || 'Browser';
 
+    const googleInviteCode = String(req.body?.inviteCode || '').trim();
+    const googleChildIdentifier = String(req.body?.childIdentifier || req.body?.studentEmail || '').trim();
+    let matchedGoogleClassCode: ReturnType<typeof invitationStore.getClassCodeForTeacher> = null;
+
     // Determine server-controlled status ONLY for brand-new accounts (never trust client status)
     let newAccountStatus: 'ACTIVE' | 'PENDING' = 'ACTIVE';
     let approvedBy: string | undefined;
@@ -876,10 +880,18 @@ export async function createApp(options: CreateAppOptions = {}) {
       approvedBy = 'SELF_REGISTERED';
     } else if (requestedRole === 'PARENT') {
       const envCode = process.env.PARENT_INVITE_CODE;
-      const providedCode = String(req.body?.inviteCode || '').trim();
-      if (envCode && providedCode && safeEqualString(providedCode, envCode)) {
+      if (envCode && googleInviteCode && safeEqualString(googleInviteCode, envCode)) {
         newAccountStatus = 'ACTIVE';
         approvedBy = 'PARENT_INVITE_CODE';
+      } else if (googleInviteCode) {
+        const check = invitationStore.validateCommonClassCode(googleInviteCode, 'PARENT');
+        if (check.valid && check.classCode) {
+          matchedGoogleClassCode = check.classCode;
+          newAccountStatus = 'ACTIVE';
+          approvedBy = check.classCode.teacherName;
+        } else {
+          newAccountStatus = 'PENDING';
+        }
       } else {
         newAccountStatus = 'PENDING';
       }
@@ -943,50 +955,60 @@ export async function createApp(options: CreateAppOptions = {}) {
       return res.status(500).json({ error: 'Account could not be saved right now. Please try again.' });
     }
 
-    // Sync permanent profile in Cloud Firestore using caller's verified ID token (strictly under firestore.rules)
-    await upsertFirestoreUserProfile(idToken, {
-      uid: verifiedToken.uid,
-      name: confirmedGoogleUser.name,
-      email: verifiedToken.email,
-      photoURL: confirmedGoogleUser.photoURL || verifiedToken.photoURL,
-      role: confirmedGoogleUser.role,
-      authProvider: 'google.com',
-      emailVerified: true,
-    });
+    // If a new Student/Parent supplied a teacher's common class registration code during Google Sign-In, validate & link strictly BEFORE persisting to Firestore
+    const googleCodeToUse =
+      matchedGoogleClassCode ||
+      (result.isNew && googleInviteCode && (confirmedGoogleUser.role === 'STUDENT' || confirmedGoogleUser.role === 'PARENT')
+        ? (() => {
+            const check = invitationStore.validateCommonClassCode(googleInviteCode, confirmedGoogleUser.role as InviteRole);
+            return check.valid && check.classCode ? check.classCode : null;
+          })()
+        : null);
+
+    if (result.isNew && googleCodeToUse && (confirmedGoogleUser.role === 'STUDENT' || confirmedGoogleUser.role === 'PARENT')) {
+      const cc = googleCodeToUse;
+      invitationStore.incrementClassCodeUsage(cc.id);
+      if (confirmedGoogleUser.role === 'STUDENT') {
+        authStore.updateStudentPreferences(confirmedGoogleUser.id, { grade: cc.grade });
+        authStore.assignOrTransferStudent({
+          studentId: confirmedGoogleUser.id,
+          teacherId: cc.teacherId,
+          actorId: cc.teacherId,
+          actorEmail: cc.teacherName,
+          section: cc.section,
+        });
+        authStore.autoFulfillPendingParentRequestsForStudent(confirmedGoogleUser.id, cc.teacherId, cc.teacherName);
+      } else if (confirmedGoogleUser.role === 'PARENT') {
+        authStore.assignTeacherToParent(confirmedGoogleUser.id, cc.teacherId, cc.section, cc.teacherName);
+        authStore.updateUserStatus(confirmedGoogleUser.id, 'ACTIVE', cc.teacherName);
+        if (googleChildIdentifier) {
+          authStore.tryLinkParentWithChildByIdentifier({
+            parentId: confirmedGoogleUser.id,
+            childIdentifier: googleChildIdentifier,
+            expectedTeacherId: cc.teacherId,
+            teacherName: cc.teacherName,
+          });
+        }
+      }
+    }
 
     const userRecord = authStore.getUserById(result.user.id)!;
 
-    // If a new Student/Parent supplied a teacher's common class registration code during Google Sign-In, validate & link strictly
-    const googleInviteCode = String(req.body?.inviteCode || '').trim();
-    const googleChildIdentifier = String(req.body?.childIdentifier || req.body?.studentEmail || '').trim();
-    if (result.isNew && googleInviteCode && (userRecord.role === 'STUDENT' || userRecord.role === 'PARENT')) {
-      const check = invitationStore.validateCommonClassCode(googleInviteCode, userRecord.role);
-      if (check.valid && check.classCode) {
-        const cc = check.classCode;
-        invitationStore.incrementClassCodeUsage(cc.id);
-        if (userRecord.role === 'STUDENT') {
-          authStore.updateStudentPreferences(userRecord.id, { grade: cc.grade });
-          authStore.assignOrTransferStudent({
-            studentId: userRecord.id,
-            teacherId: cc.teacherId,
-            actorId: cc.teacherId,
-            actorEmail: cc.teacherName,
-            section: cc.section,
-          });
-          authStore.autoFulfillPendingParentRequestsForStudent(userRecord.id, cc.teacherId, cc.teacherName);
-        } else if (userRecord.role === 'PARENT') {
-          authStore.assignTeacherToParent(userRecord.id, cc.teacherId, cc.section, cc.teacherName);
-          authStore.updateUserStatus(userRecord.id, 'ACTIVE', cc.teacherName);
-          if (googleChildIdentifier) {
-            authStore.tryLinkParentWithChildByIdentifier({
-              parentId: userRecord.id,
-              childIdentifier: googleChildIdentifier,
-              expectedTeacherId: cc.teacherId,
-              teacherName: cc.teacherName,
-            });
-          }
-        }
-      }
+    // Sync permanent profile in Cloud Firestore using caller's verified ID token (strictly under firestore.rules)
+    const fsGoogleSync = await upsertFirestoreUserProfile(idToken, {
+      uid: verifiedToken.uid,
+      name: userRecord.name,
+      email: verifiedToken.email,
+      photoURL: userRecord.photoURL || verifiedToken.photoURL,
+      role: userRecord.role,
+      accountStatus: userRecord.status,
+      authProvider: 'google.com',
+      emailVerified: true,
+    });
+    if (!fsGoogleSync.saved) {
+      console.error(
+        `[Auth] Could not sync Google /users/${verifiedToken.uid} to Firestore (${fsGoogleSync.status || 'network'}): ${fsGoogleSync.reason || 'unknown'}`
+      );
     }
 
     const refreshedGoogleUser = authStore.getUserById(userRecord.id) || userRecord;
@@ -1251,6 +1273,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         email: verifiedToken.email,
         photoURL: userRecord.photoURL,
         role: userRecord.role,
+        accountStatus: userRecord.status,
         authProvider: userRecord.authProvider || 'password',
         emailVerified: true,
       });
@@ -1411,16 +1434,22 @@ export async function createApp(options: CreateAppOptions = {}) {
       status: userRecord.status,
     });
 
-    // Keep permanent Cloud Firestore /users/{uid} record in sync (non-blocking if rules deny)
-    await upsertFirestoreUserProfile(idToken, {
+    // Keep permanent Cloud Firestore /users/{uid} record in sync (preserves exact ACTIVE/PENDING status)
+    const fsLoginSync = await upsertFirestoreUserProfile(idToken, {
       uid: verifiedToken.uid,
       name: userRecord.name,
       email: verifiedToken.email,
       photoURL: userRecord.photoURL,
       role: userRecord.role,
-      authProvider: 'password',
+      accountStatus: userRecord.status,
+      authProvider: userRecord.authProvider || 'password',
       emailVerified: true,
     });
+    if (!fsLoginSync.saved) {
+      console.error(
+        `[Auth] Could not sync login /users/${verifiedToken.uid} to Firestore (${fsLoginSync.status || 'network'}): ${fsLoginSync.reason || 'unknown'}`
+      );
+    }
 
     const claimedInvite = invitationStore.findByClaimedFirebaseUid(verifiedToken.uid);
     if (claimedInvite && claimedInvite.status !== 'ACTIVE') {

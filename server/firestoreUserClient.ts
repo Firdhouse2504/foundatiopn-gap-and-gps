@@ -216,6 +216,7 @@ export async function upsertFirestoreUserProfile(
     email: string;
     photoURL?: string;
     role: 'STUDENT' | 'PARENT' | 'TEACHER';
+    accountStatus?: 'ACTIVE' | 'PENDING' | 'REJECTED';
     authProvider: 'google.com' | 'password';
     emailVerified: boolean;
   }
@@ -272,7 +273,11 @@ export async function upsertFirestoreUserProfile(
     } else {
       // Match firestore.rules role/accountStatus invariants strictly on initial create.
       const createStatus =
-        profile.role === 'STUDENT' || profile.role === 'TEACHER' ? 'ACTIVE' : 'PENDING';
+        profile.role === 'STUDENT' || profile.role === 'TEACHER'
+          ? 'ACTIVE'
+          : profile.accountStatus === 'ACTIVE'
+          ? 'ACTIVE'
+          : 'PENDING';
       writes = [
         {
           update: {

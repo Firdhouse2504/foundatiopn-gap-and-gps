@@ -202,10 +202,43 @@ export const AuthView: React.FC<AuthViewProps> = ({
         return;
       }
       const idToken = await current.getIdToken(true);
-      const res = await authService.loginWithFirebase({
-        idToken,
-        expectedRole: selectedRole,
-      });
+      let res: { user?: AuthUser; redirectTo?: string };
+      try {
+        res = await authService.loginWithFirebase({
+          idToken,
+          expectedRole: selectedRole,
+        });
+      } catch (loginErr: any) {
+        if (
+          loginErr?.needsProfileSetup &&
+          name.trim().length >= 2 &&
+          (selectedRole === 'TEACHER' || inviteCode.trim().length > 0)
+        ) {
+          const regRes = await authService.registerWithFirebase({
+            idToken,
+            name: name.trim(),
+            username: username.trim() || undefined,
+            role: selectedRole,
+            language,
+            inviteCode:
+              selectedRole === 'STUDENT' || selectedRole === 'PARENT'
+                ? inviteCode.trim() || undefined
+                : undefined,
+            childIdentifier:
+              selectedRole === 'PARENT' ? studentEmail.trim() || undefined : undefined,
+          });
+          if (regRes.pendingApproval) {
+            setInfoMsg(
+              regRes.message ||
+                'Your account request has been submitted and is awaiting Class Teacher approval.'
+            );
+            return;
+          }
+          res = { user: regRes.user, redirectTo: regRes.redirectTo };
+        } else {
+          throw loginErr;
+        }
+      }
       if (res.user && res.redirectTo) {
         await firestoreService.syncAuthenticatedUser(
           current,
