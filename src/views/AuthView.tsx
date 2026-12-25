@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   authService,
   AccountRole,
@@ -9,14 +9,18 @@ import {
 } from '../services/authService';
 import { soundService } from '../services/soundService';
 import {
-  signInWithFirebaseGoogle,
+  signInWithFirebaseGoogleWithFallback,
+  signInWithFirebaseGoogleRedirect,
+  consumeFirebaseGoogleRedirectResult,
+  getGoogleAuthErrorMessage,
+  isEmbeddedFrame,
+  PendingGoogleRedirectContext,
   registerWithFirebaseEmail,
   signInWithFirebaseEmail,
   resendFirebaseVerification,
   reloadFirebaseUser,
   sendFirebasePasswordReset,
   getFirebaseUser,
-  signOutFirebase,
 } from '../services/firebase';
 import { firestoreService } from '../services/firestoreService';
 import { getClientDeviceInfo } from '../services/deviceInfo';
@@ -109,9 +113,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [showRedirectFallback, setShowRedirectFallback] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [needsProfileAction, setNeedsProfileAction] = useState<boolean>(false);
+  const googleAuthInFlightRef = useRef(false);
 
   useEffect(() => {
     setMode(initialMode);
@@ -131,6 +137,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setErrorMsg(null);
     setInfoMsg(null);
     setNeedsProfileAction(false);
+    setShowRedirectFallback(false);
     setVerificationPendingEmail(null);
     if (nextRole && nextRole !== selectedRole) {
       setValidatedInvite(null);
@@ -260,26 +267,50 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  const handleGoogleAuth = async () => {
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setVerificationPendingEmail(null);
-    setIsGoogleLoading(true);
+  const buildGoogleRedirectContext = useCallback((): Omit<PendingGoogleRedirectContext, 'createdAt'> => {
+    const authModeForGoogle = mode === 'REGISTER' ? 'REGISTER' : 'LOGIN';
+    return {
+      source: 'auth-view',
+      expectedRole: selectedRole,
+      mode: authModeForGoogle,
+      grade: selectedRole === 'STUDENT' ? grade : undefined,
+      language,
+      inviteCode: authModeForGoogle === 'REGISTER' ? inviteCode.trim() || undefined : undefined,
+      studentEmail:
+        authModeForGoogle === 'REGISTER' && selectedRole === 'PARENT'
+          ? studentEmail.trim() || undefined
+          : undefined,
+    };
+  }, [mode, selectedRole, grade, language, inviteCode, studentEmail]);
 
-    try {
-      const fbUser = await signInWithFirebaseGoogle();
+  const completeGoogleSignIn = useCallback(
+    async (
+      fbUser: NonNullable<ReturnType<typeof getFirebaseUser>>,
+      params: {
+        expectedRole: AccountRole;
+        mode: 'LOGIN' | 'REGISTER';
+        grade?: 'Class 3' | 'Class 4' | 'Class 5';
+        language: 'English' | 'Hindi';
+        inviteCode?: string;
+        studentEmail?: string;
+      }
+    ) => {
       const idToken = await fbUser.getIdToken();
       const res = await authService.loginWithGoogle({
         idToken,
-        expectedRole: selectedRole,
-        mode: mode === 'REGISTER' ? 'REGISTER' : 'LOGIN',
-        grade: selectedRole === 'STUDENT' ? grade : undefined,
-        language,
-        inviteCode: mode === 'REGISTER' ? inviteCode.trim() || undefined : undefined,
+        expectedRole: params.expectedRole,
+        mode: params.mode,
+        grade: params.grade,
+        language: params.language,
+        inviteCode: params.mode === 'REGISTER' ? params.inviteCode : undefined,
         studentEmail:
-          mode === 'REGISTER' && selectedRole === 'PARENT' ? studentEmail.trim() || undefined : undefined,
+          params.mode === 'REGISTER' && params.expectedRole === 'PARENT'
+            ? params.studentEmail
+            : undefined,
         childIdentifier:
-          mode === 'REGISTER' && selectedRole === 'PARENT' ? studentEmail.trim() || undefined : undefined,
+          params.mode === 'REGISTER' && params.expectedRole === 'PARENT'
+            ? params.studentEmail
+            : undefined,
       });
 
       if (res.user) {
@@ -319,30 +350,183 @@ export const AuthView: React.FC<AuthViewProps> = ({
         soundService.playSuccessChime();
         onAuthSuccess(res.user, res.redirectTo);
       }
-    } catch (err: any) {
+    },
+    [onAuthSuccess]
+  );
+
+  const handleGoogleError = useCallback(
+    (err: any, roleForMessage: AccountRole) => {
+      const info = getGoogleAuthErrorMessage(err);
+      if (info.isCancelled) {
+        setNeedsProfileAction(false);
+        setErrorMsg(null);
+        setShowRedirectFallback(!isEmbeddedFrame());
+        setInfoMsg(info.message);
+        return;
+      }
+      if (info.isBlocked) {
+        soundService.playTapSound();
+        setNeedsProfileAction(false);
+        setErrorMsg(null);
+        setShowRedirectFallback(!isEmbeddedFrame());
+        setInfoMsg(info.message);
+        return;
+      }
       soundService.playTryAgainSound();
-      const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setErrorMsg('Google Sign-In was cancelled. Please try again.');
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMsg('Pop-up was blocked by your browser. Please allow pop-ups for this site and try again.');
-      } else if (code === 'auth/unauthorized-domain') {
-        setErrorMsg('This domain is not yet authorized in Firebase Authentication. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
-      } else if (err?.needsProfileSetup) {
+      if (err?.needsProfileSetup) {
         // Stay on Sign In mode and show a clear message with an explicit button instead of auto-switching
         setNeedsProfileAction(true);
+        setShowRedirectFallback(false);
         setErrorMsg(
           err?.message ||
-            (selectedRole === 'TEACHER'
+            (roleForMessage === 'TEACHER'
               ? 'No saved Class Teacher profile was found for this Google account. Click "Save Class Teacher Profile" to finish saving it permanently.'
-              : `No Foundation Gap ${ROLE_DISPLAY_LABEL[selectedRole]} account was found for this Google account. Please switch to Register to create your account.`)
+              : `No Foundation Gap ${ROLE_DISPLAY_LABEL[roleForMessage]} account was found for this Google account. Please switch to Register to create your account.`)
         );
-      } else {
-        setNeedsProfileAction(false);
-        setErrorMsg(err?.message || 'Google Sign-In failed. Please try again.');
+        return;
       }
+      setNeedsProfileAction(false);
+      setShowRedirectFallback(false);
+      setErrorMsg(info.message);
+    },
+    []
+  );
+
+  // Complete Google Sign-In automatically when returning from signInWithRedirect
+  useEffect(() => {
+    let active = true;
+    const finishRedirect = async () => {
+      const outcome = await consumeFirebaseGoogleRedirectResult('auth-view');
+      if (!active || outcome.status === 'none') return;
+
+      if (outcome.status === 'cancelled') {
+        setInfoMsg('Google Sign-In was cancelled before finishing. You can try again anytime.');
+        return;
+      }
+      if (outcome.status === 'error') {
+        handleGoogleError(outcome.error, outcome.context?.expectedRole || initialRole);
+        return;
+      }
+      if (outcome.status === 'success' && outcome.user) {
+        if (googleAuthInFlightRef.current) return;
+        googleAuthInFlightRef.current = true;
+        setIsGoogleLoading(true);
+        setErrorMsg(null);
+        setInfoMsg(null);
+
+        const ctx = outcome.context;
+        const resolvedRole = (ctx?.expectedRole || initialRole) as AccountRole;
+        const resolvedMode = ctx?.mode === 'REGISTER' ? 'REGISTER' : 'LOGIN';
+        const resolvedLanguage = ctx?.language || 'English';
+        const resolvedGrade =
+          resolvedRole === 'STUDENT' ? ctx?.grade || 'Class 5' : undefined;
+
+        setSelectedRole(resolvedRole);
+        setMode(resolvedMode);
+        if (ctx?.language) setLanguage(ctx.language);
+        if (ctx?.grade) setGrade(ctx.grade);
+        if (ctx?.inviteCode) setInviteCode(ctx.inviteCode);
+        if (ctx?.studentEmail) setStudentEmail(ctx.studentEmail);
+
+        try {
+          await completeGoogleSignIn(outcome.user, {
+            expectedRole: resolvedRole,
+            mode: resolvedMode,
+            grade: resolvedGrade,
+            language: resolvedLanguage,
+            inviteCode: ctx?.inviteCode,
+            studentEmail: ctx?.studentEmail,
+          });
+        } catch (err: any) {
+          if (active) handleGoogleError(err, resolvedRole);
+        } finally {
+          googleAuthInFlightRef.current = false;
+          if (active) setIsGoogleLoading(false);
+        }
+      }
+    };
+    void finishRedirect();
+    return () => {
+      active = false;
+    };
+  }, [completeGoogleSignIn, handleGoogleError, initialRole]);
+
+  const handleGoogleAuth = async () => {
+    if (googleAuthInFlightRef.current || isGoogleLoading || isSubmitting) {
+      return;
+    }
+    googleAuthInFlightRef.current = true;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setNeedsProfileAction(false);
+    setShowRedirectFallback(false);
+    setVerificationPendingEmail(null);
+    setIsGoogleLoading(true);
+
+    const redirectContext = buildGoogleRedirectContext();
+    let keepLoadingForRedirect = false;
+
+    try {
+      const outcome = await signInWithFirebaseGoogleWithFallback({
+        allowRedirectFallback: true,
+        redirectContext,
+      });
+
+      if (outcome.status === 'redirecting') {
+        keepLoadingForRedirect = true;
+        setInfoMsg('Redirecting to Google Sign-In...');
+        return;
+      }
+
+      if (outcome.status === 'cancelled') {
+        setShowRedirectFallback(!isEmbeddedFrame());
+        setInfoMsg('Google Sign-In was closed before finishing. You can try again anytime.');
+        return;
+      }
+
+      if (outcome.status === 'blocked') {
+        setShowRedirectFallback(!outcome.isEmbedded);
+        setInfoMsg(
+          outcome.isEmbedded
+            ? 'Your browser blocked the Google Sign-In pop-up. Please allow pop-ups for this site and try again.'
+            : 'Your browser blocked the Google Sign-In pop-up. Click "Use Redirect Sign-In" below to continue.'
+        );
+        return;
+      }
+
+      await completeGoogleSignIn(outcome.user, {
+        expectedRole: selectedRole,
+        mode: mode === 'REGISTER' ? 'REGISTER' : 'LOGIN',
+        grade: selectedRole === 'STUDENT' ? grade : undefined,
+        language,
+        inviteCode: redirectContext.inviteCode,
+        studentEmail: redirectContext.studentEmail,
+      });
+    } catch (err: any) {
+      handleGoogleError(err, selectedRole);
     } finally {
+      if (!keepLoadingForRedirect) {
+        googleAuthInFlightRef.current = false;
+        setIsGoogleLoading(false);
+      }
+    }
+  };
+
+  const handleGoogleRedirectFallback = async () => {
+    if (googleAuthInFlightRef.current || isGoogleLoading || isSubmitting) {
+      return;
+    }
+    googleAuthInFlightRef.current = true;
+    setErrorMsg(null);
+    setInfoMsg('Redirecting to Google Sign-In...');
+    setShowRedirectFallback(false);
+    setIsGoogleLoading(true);
+    try {
+      await signInWithFirebaseGoogleRedirect(buildGoogleRedirectContext());
+    } catch (err: any) {
+      googleAuthInFlightRef.current = false;
       setIsGoogleLoading(false);
+      handleGoogleError(err, selectedRole);
     }
   };
 
@@ -798,6 +982,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </svg>
                 <span>{isGoogleLoading ? 'Connecting to Google...' : 'Continue with Google'}</span>
               </button>
+
+              {showRedirectFallback && (
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleRedirectFallback()}
+                  disabled={isGoogleLoading || isSubmitting}
+                  className="w-full py-2 px-4 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#005da7] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  Having pop-up trouble? Use Redirect Sign-In instead
+                </button>
+              )}
 
               <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 <div className="flex-1 h-px bg-slate-200" />

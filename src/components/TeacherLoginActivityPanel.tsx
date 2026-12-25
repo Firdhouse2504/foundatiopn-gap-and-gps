@@ -5,7 +5,7 @@ import {
   clearTeacherSheetsToken,
 } from '../services/teacherGoogleSheetsAuth';
 import { soundService } from '../services/soundService';
-import { getFirebaseIdTokenHeader } from '../services/firebase';
+import { getFirebaseIdTokenHeader, getGoogleAuthErrorMessage } from '../services/firebase';
 
 interface StudentLoginRecord {
   id: string;
@@ -160,9 +160,10 @@ export const TeacherLoginActivityPanel: React.FC = () => {
         text: `Connected Google account (${user.email || user.displayName}) for Teacher-only Google Sheets sync.`,
       });
     } catch (err: any) {
+      const info = getGoogleAuthErrorMessage(err);
       setNotice({
-        type: 'error',
-        text: err?.message || 'Google Sign-In was cancelled or blocked.',
+        type: info.isCancelled ? 'info' : 'error',
+        text: info.message,
       });
     }
   };
@@ -176,9 +177,10 @@ export const TeacherLoginActivityPanel: React.FC = () => {
         token = res.accessToken;
         setGoogleEmail(res.user.email || res.user.displayName || 'Connected');
       } catch (err: any) {
+        const info = getGoogleAuthErrorMessage(err);
         setNotice({
-          type: 'error',
-          text: err?.message || 'Please sign in with Google to sync records.',
+          type: info.isCancelled ? 'info' : 'error',
+          text: info.isCancelled ? info.message : info.message || 'Please sign in with Google to sync records.',
         });
         return;
       }
@@ -397,6 +399,8 @@ export const TeacherLoginActivityPanel: React.FC = () => {
             className={`p-3.5 rounded-2xl text-xs sm:text-sm font-semibold border flex items-center justify-between gap-2 ${
               notice.type === 'success'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : notice.type === 'info'
+                ? 'bg-blue-50 border-blue-200 text-[#005da7]'
                 : 'bg-red-50 border-red-200 text-red-700'
             }`}
           >

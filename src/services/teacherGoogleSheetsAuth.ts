@@ -12,19 +12,32 @@ const SHEETS_PROVIDER_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 // STRICTLY in-memory token cache (never stored in localStorage/sessionStorage or sent to students/parents)
 let cachedTeacherSheetsToken: string | null = null;
 
+let inFlightSheetsPopup: Promise<{ user: User; accessToken: string }> | null = null;
+
 export async function signInTeacherForSheets(): Promise<{ user: User; accessToken: string }> {
+  if (inFlightSheetsPopup) {
+    return inFlightSheetsPopup;
+  }
+
   const provider = new GoogleAuthProvider();
   provider.addScope(SHEETS_PROVIDER_SCOPE);
   provider.setCustomParameters({ prompt: 'select_account' });
 
-  const result = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  if (!credential?.accessToken) {
-    throw new Error('Could not obtain Google Sheets permission from Google Sign-In.');
-  }
+  inFlightSheetsPopup = signInWithPopup(auth, provider)
+    .then((result) => {
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        throw new Error('Could not obtain Google Sheets permission from Google Sign-In.');
+      }
 
-  cachedTeacherSheetsToken = credential.accessToken;
-  return { user: result.user, accessToken: cachedTeacherSheetsToken };
+      cachedTeacherSheetsToken = credential.accessToken;
+      return { user: result.user, accessToken: cachedTeacherSheetsToken };
+    })
+    .finally(() => {
+      inFlightSheetsPopup = null;
+    });
+
+  return inFlightSheetsPopup;
 }
 
 export function getTeacherSheetsToken(): string | null {

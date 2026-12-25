@@ -5,6 +5,7 @@ import {
   getTeacherSheetsToken,
   signInTeacherForSheets,
 } from '../services/teacherGoogleSheetsAuth';
+import { getGoogleAuthErrorMessage } from '../services/firebase';
 
 interface AssignedStudentRef {
   id: string;
@@ -225,13 +226,21 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
         url: res.spreadsheetUrl,
       });
     } catch (err: any) {
-      soundService.playTryAgainSound();
-      setExportStatus({
-        type: 'error',
-        message:
-          err?.message ||
-          'Google Sheet export is not available right now. Use "CSV / Excel" instead.',
-      });
+      const info = getGoogleAuthErrorMessage(err);
+      if (info.isCancelled) {
+        setExportStatus({
+          type: 'info',
+          message: info.message,
+        });
+      } else {
+        soundService.playTryAgainSound();
+        setExportStatus({
+          type: 'error',
+          message:
+            info.message ||
+            'Google Sheet export is not available right now. Use "CSV / Excel" instead.',
+        });
+      }
     } finally {
       setIsExportingSheet(false);
     }
@@ -292,6 +301,8 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
           className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
             exportStatus.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : exportStatus.type === 'info'
+              ? 'bg-blue-50 border-blue-200 text-[#005da7]'
               : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}
         >

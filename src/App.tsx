@@ -4,7 +4,12 @@ import { storageService } from './services/storageService';
 import { firestoreService } from './services/firestoreService';
 import { activityQueueService } from './services/activityQueueService';
 import { soundService } from './services/soundService';
-import { signOutFirebase, getFirebaseUser, waitForFirebaseAuth } from './services/firebase';
+import {
+  signOutFirebase,
+  getFirebaseUser,
+  waitForFirebaseAuth,
+  hasPendingGoogleRedirect,
+} from './services/firebase';
 import {
   authService,
   AuthUser,
@@ -219,7 +224,9 @@ export default function App() {
 
         // If the session cookie is missing or unverifiable (e.g., cold Netlify instance),
         // wait for Firebase Auth IndexedDB hydration and restore the server session transparently
-        if (!session.authenticated || !session.user) {
+        // (unless returning from an AuthView Google redirect, which needs its saved role/invite context).
+        const pendingAuthRedirect = hasPendingGoogleRedirect('auth-view');
+        if ((!session.authenticated || !session.user) && !pendingAuthRedirect) {
           const fbUser = await waitForFirebaseAuth(3000);
           if (!active || authUserRef.current) return;
           if (fbUser && fbUser.emailVerified) {
