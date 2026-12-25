@@ -1,8 +1,23 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Student, SubjectType } from '../types';
 import { FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
 import { authService, AuthUser } from '../services/authService';
+import { auth } from '../services/firebase';
+import {
+  firestoreService,
+  FirestoreStudentRecord,
+  FirestoreActivityRecord,
+  FirestoreQuizAttemptRecord,
+  FirestoreParentLinkRecord,
+} from '../services/firestoreService';
+import {
+  portalNotificationsService,
+  PortalNotificationRecord,
+  PortalRequestRecord,
+} from '../services/portalNotificationsService';
+import { PortalNotificationsPanel } from '../components/PortalNotificationsPanel';
+import { TeacherRequestsPanel } from '../components/TeacherRequestsPanel';
 import { TeacherFirestorePanel } from '../components/TeacherFirestorePanel';
 import { TeacherAccountApprovalsPanel } from '../components/TeacherAccountApprovalsPanel';
 import { TeacherActivityMonitoringPanel } from '../components/TeacherActivityMonitoringPanel';
@@ -15,7 +30,15 @@ interface TeacherDashboardViewProps {
   onLogout: () => void;
 }
 
-type TeacherTab = 'OVERVIEW' | 'STUDENTS' | 'INVITES' | 'GAPS' | 'CHEERS' | 'LOGIN_ACTIVITY' | 'ACCOUNTS';
+type TeacherTab =
+  | 'OVERVIEW'
+  | 'STUDENTS'
+  | 'REQUESTS'
+  | 'INVITES'
+  | 'GAPS'
+  | 'CHEERS'
+  | 'LOGIN_ACTIVITY'
+  | 'ACCOUNTS';
 
 interface StudentSummary {
   id: string;
@@ -142,6 +165,15 @@ function getSkillName(skillId?: string): string {
   return FOUNDATIONAL_SKILLS.find((s) => s.id === skillId)?.name || skillId.replace(/-/g, ' ');
 }
 
+function toIsoString(ts: any): string {
+  if (!ts) return '';
+  if (typeof ts === 'string') return ts;
+  if (typeof ts === 'number') return new Date(ts).toISOString();
+  if (typeof ts?.toDate === 'function') return ts.toDate().toISOString();
+  if (typeof ts?.seconds === 'number') return new Date(ts.seconds * 1000).toISOString();
+  return '';
+}
+
 function formatDate(iso?: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -165,6 +197,123 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   const [gapSubjectFilter, setGapSubjectFilter] = useState<'ALL' | SubjectType>('ALL');
   const [showFirestoreDrawer, setShowFirestoreDrawer] = useState(false);
 
+  // Real-time Firestore state for notifications, requests, and live classroom updates
+  const [fbUid, setFbUid] = useState<string>(() =>
+    auth.currentUser?.emailVerified ? auth.currentUser.uid : ''
+  );
+  const [notifications, setNotifications] = useState<PortalNotificationRecord[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+  const [portalRequests, setPortalRequests] = useState<PortalRequestRecord[]>([]);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [liveClassroom, setLiveClassroom] = useState<{
+    students: FirestoreStudentRecord[];
+    activities: FirestoreActivityRecord[];
+    quizAttempts: FirestoreQuizAttemptRecord[];
+    parentLinks: FirestoreParentLinkRecord[];
+  }>({
+    students: [],
+    activities: [],
+    quizAttempts: [],
+    parentLinks: [],
+  });
+  const hasSyncedAdminLinksRef = useRef(false);
+
+  useEffect(() => {
+    const unsubAuth = auth.onAuthStateChanged((user) => {
+      setFbUid(user?.emailVerified ? user.uid : '');
+    });
+    return () => unsubAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!fbUid) {
+      setNotifications([]);
+      setUnreadCount(0);
+      setPortalRequests([]);
+      setLiveClassroom({ students: [], activities: [], quizAttempts: [], parentLinks: [] });
+      return;
+    }
+
+    const unsubNotifs = portalNotificationsService.subscribeToNotifications(
+      fbUid,
+      (data) => {
+        setNotifications(data.notifications);
+        setUnreadCount(data.unreadCount);
+      }
+    );
+    const unsubReqs = portalNotificationsService.subscribeToPortalRequests(
+      'TEACHER',
+      fbUid,
+      (list) => {
+        setPortalRequests(list);
+        setRequestsError(null);
+      },
+      () => {
+        setRequestsError('Could not load live requests right now. Please refresh.');
+      }
+    );
+    const unsubClass = firestoreService.subscribeToClassroomFirestore(
+      { teacherUid: fbUid, isAdmin: Boolean(authUser?.isAdmin) },
+      (snapshot) => setLiveClassroom(snapshot)
+    );
+
+    return () => {
+      unsubNotifs();
+      unsubReqs();
+      unsubClass();
+    };
+  }, [fbUid, authUser?.isAdmin]);
+
+  // Best-effort one-time admin sync so existing server teacher assignments & parent links
+  // are mirrored into Firestore without overwriting any student progress.
+  useEffect(() => {
+    if (!fbUid || !authUser?.isAdmin || hasSyncedAdminLinksRef.current) return;
+    hasSyncedAdminLinksRef.current = true;
+    void authService
+      .getAdminAssignments()
+      .then(async (overview) => {
+        const parentEmailByUid = new Map<string, string>();
+        (overview.parents || []).forEach((p) => {
+          if (p.firebaseUid && p.email) parentEmailByUid.set(p.firebaseUid, p.email);
+        });
+        await Promise.allSettled(
+          (overview.assignments || [])
+            .filter((a) => a.studentUid && a.teacherUid)
+            .map((a) =>
+              firestoreService.syncTeacherAssignment({
+                studentUid: a.studentUid!,
+                teacherUid: a.teacherUid!,
+                studentName: a.studentName,
+                teacherName: a.teacherName,
+                grade: a.grade,
+                section: a.section,
+              })
+            )
+        );
+        await Promise.allSettled(
+          (overview.parentLinks || [])
+            .filter((l) => l.parentUid && l.studentUid)
+            .map((l) =>
+              firestoreService.syncParentStudentLink({
+                parentUid: l.parentUid!,
+                studentUid: l.studentUid!,
+                teacherUid: l.teacherUid || undefined,
+                parentName: l.parentName,
+                parentEmail: parentEmailByUid.get(l.parentUid!) || undefined,
+                studentName: l.studentName,
+                teacherName: l.teacherName || undefined,
+                grade: l.grade || 'Class 5',
+                section: l.section,
+              })
+            )
+        );
+      })
+      .catch(() => {
+        // Non-blocking best-effort sync
+      });
+  }, [fbUid, authUser?.isAdmin]);
+
   const loadDashboard = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
@@ -182,8 +331,178 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     void loadDashboard();
   }, [loadDashboard]);
 
-  const students = dashboard?.students || [];
-  const summary = dashboard?.summary || {
+  // Merge live Firestore students, parentLinks, activities, and quizAttempts with server dashboard
+  const students = useMemo<StudentSummary[]>(() => {
+    const serverStudents = dashboard?.students || [];
+    const fsStudentByUid = new Map<string, FirestoreStudentRecord>();
+    liveClassroom.students.forEach((s) => fsStudentByUid.set(s.id, s));
+
+    const fsLinksByStudentUid = new Map<string, FirestoreParentLinkRecord[]>();
+    liveClassroom.parentLinks.forEach((l) => {
+      if (!l.studentUid) return;
+      const list = fsLinksByStudentUid.get(l.studentUid) || [];
+      list.push(l);
+      fsLinksByStudentUid.set(l.studentUid, list);
+    });
+
+    const fsAttemptsByOwner = new Map<string, FirestoreQuizAttemptRecord[]>();
+    liveClassroom.quizAttempts.forEach((a) => {
+      if (!a.ownerId) return;
+      const list = fsAttemptsByOwner.get(a.ownerId) || [];
+      list.push(a);
+      fsAttemptsByOwner.set(a.ownerId, list);
+    });
+
+    const fsEventsByOwner = new Map<string, FirestoreActivityRecord[]>();
+    liveClassroom.activities.forEach((act) => {
+      if (!act.ownerId) return;
+      const list = fsEventsByOwner.get(act.ownerId) || [];
+      list.push(act);
+      fsEventsByOwner.set(act.ownerId, list);
+    });
+
+    const matchedUids = new Set<string>();
+    const merged = serverStudents.map((stu) => {
+      const uid = stu.firebaseUid || (fsStudentByUid.has(stu.id) ? stu.id : '');
+      if (!uid) return stu;
+      matchedUids.add(uid);
+      const prof = fsStudentByUid.get(uid);
+      const links = fsLinksByStudentUid.get(uid) || [];
+      const atts = fsAttemptsByOwner.get(uid) || [];
+      const evts = fsEventsByOwner.get(uid) || [];
+
+      const existingParents = stu.parents || [];
+      const parentMap = new Map<string, (typeof existingParents)[number]>();
+      existingParents.forEach((p) => parentMap.set(p.email || p.id, p));
+      links.forEach((l) => {
+        const key = l.parentEmail || l.parentUid;
+        if (!parentMap.has(key)) {
+          parentMap.set(key, {
+            id: l.parentUid,
+            name: l.parentName || 'Parent',
+            email: l.parentEmail || '',
+            status: 'ACTIVE',
+            emailVerified: true,
+            registrationStatus: 'ACTIVE',
+          });
+        }
+      });
+      const mergedParents = Array.from(parentMap.values());
+
+      const totalAttempts = Math.max(stu.metrics.totalAttempts, prof?.quizAttemptsCount ?? 0, atts.length);
+      const correctCount = Math.max(stu.metrics.correctCount, prof?.quizCorrectCount ?? 0);
+      const accuracyRate =
+        totalAttempts > 0 ? Math.round((correctCount / totalAttempts) * 100) : stu.metrics.accuracyRate;
+
+      return {
+        ...stu,
+        firebaseUid: uid,
+        parents: mergedParents,
+        parentRegistrationStatus:
+          mergedParents.length > 0 ? 'LINKED' : stu.parentRegistrationStatus,
+        creditPoints: Math.max(stu.creditPoints, prof?.creditPoints ?? 0),
+        completedLessonsCount: Math.max(
+          stu.completedLessonsCount,
+          prof?.completedLessonsCount ?? 0
+        ),
+        learningTimeMinutes: Math.max(
+          stu.learningTimeMinutes,
+          prof?.studyTimeSeconds ? Math.round(prof.studyTimeSeconds / 60) : 0
+        ),
+        lastActiveAt: toIsoString(prof?.updatedAt) || stu.lastActiveAt,
+        isActive: stu.isActive || Boolean(prof && (prof.completedLessonsCount > 0 || totalAttempts > 0)),
+        metrics: { totalAttempts, correctCount, accuracyRate },
+        recentAttempts:
+          atts.length > 0
+            ? atts.slice(0, 12).map((a) => ({
+                id: a.id,
+                skillId: a.skillId,
+                questionPrompt: a.questionPrompt,
+                isCorrect: a.isCorrect,
+                timestamp: toIsoString(a.createdAt),
+              }))
+            : stu.recentAttempts,
+        recentEvents:
+          evts.length > 0
+            ? evts.slice(0, 12).map((e) => ({
+                id: e.id,
+                eventType: e.eventType,
+                skillId: e.skillId,
+                timestamp: toIsoString(e.createdAt),
+              }))
+            : stu.recentEvents,
+      };
+    });
+
+    // Include Firestore-only assigned students so teachers still see live records on cold serverless starts
+    liveClassroom.students.forEach((prof) => {
+      if (matchedUids.has(prof.id)) return;
+      const links = fsLinksByStudentUid.get(prof.id) || [];
+      const atts = fsAttemptsByOwner.get(prof.id) || [];
+      const evts = fsEventsByOwner.get(prof.id) || [];
+      const totalAttempts = prof.quizAttemptsCount ?? atts.length;
+      const correctCount = prof.quizCorrectCount ?? atts.filter((a) => a.isCorrect).length;
+      const accuracyRate = totalAttempts > 0 ? Math.round((correctCount / totalAttempts) * 100) : 0;
+      const overallProgress = Math.min(100, Math.round(((prof.masteredSkillCount || 0) / 17) * 100));
+
+      merged.push({
+        id: prof.id,
+        firebaseUid: prof.id,
+        name: prof.name || 'Student',
+        email: '',
+        grade: prof.grade || 'Class 5',
+        section: prof.section || '',
+        accountStatus: 'ACTIVE',
+        emailVerified: true,
+        registrationStatus: 'ACTIVE',
+        parentRegistrationStatus: links.length > 0 ? 'LINKED' : 'NOT_INVITED',
+        assignedTeacherId: prof.teacherUid,
+        assignedTeacherName: prof.teacherName,
+        parents: links.map((l) => ({
+          id: l.parentUid,
+          name: l.parentName || 'Parent',
+          email: l.parentEmail || '',
+          status: 'ACTIVE',
+          emailVerified: true,
+          registrationStatus: 'ACTIVE',
+        })),
+        language: prof.language || 'English',
+        creditPoints: prof.creditPoints ?? 0,
+        completedLessonsCount: prof.completedLessonsCount ?? 0,
+        learningTimeMinutes: prof.studyTimeSeconds ? Math.round(prof.studyTimeSeconds / 60) : 0,
+        overallProgress,
+        mathProgress: overallProgress,
+        englishProgress: 0,
+        mathAccuracy: totalAttempts > 0 ? accuracyRate : null,
+        englishAccuracy: null,
+        masteredSkillIds: [],
+        needsSupportSkillIds: [],
+        activeSkillId: prof.activeSkillId || 'num-rec',
+        needsSupport: false,
+        isActive: Boolean(prof.completedLessonsCount > 0 || totalAttempts > 0),
+        lastActiveAt: toIsoString(prof.updatedAt) || '',
+        sessionCount: 0,
+        metrics: { totalAttempts, correctCount, accuracyRate },
+        recentAttempts: atts.slice(0, 12).map((a) => ({
+          id: a.id,
+          skillId: a.skillId,
+          questionPrompt: a.questionPrompt,
+          isCorrect: a.isCorrect,
+          timestamp: toIsoString(a.createdAt),
+        })),
+        recentEvents: evts.slice(0, 12).map((e) => ({
+          id: e.id,
+          eventType: e.eventType,
+          skillId: e.skillId,
+          timestamp: toIsoString(e.createdAt),
+        })),
+      });
+    });
+
+    return merged;
+  }, [dashboard, liveClassroom]);
+
+  const baseSummary = dashboard?.summary || {
     totalRegisteredStudents: 0,
     activeStudents: 0,
     studentsNeedingSupport: 0,
@@ -194,6 +513,20 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     mathAttemptsCount: 0,
     englishAttemptsCount: 0,
   };
+
+  const summary = useMemo(() => {
+    if (students.length === 0) return baseSummary;
+    const activeStudents = students.filter((s) => s.isActive).length;
+    const studentsNeedingSupport = students.filter((s) => s.needsSupport).length;
+    const totalAttempts = students.reduce((acc, s) => acc + s.metrics.totalAttempts, 0);
+    return {
+      ...baseSummary,
+      totalRegisteredStudents: Math.max(baseSummary.totalRegisteredStudents, students.length),
+      activeStudents: Math.max(baseSummary.activeStudents, activeStudents),
+      studentsNeedingSupport: Math.max(baseSummary.studentsNeedingSupport, studentsNeedingSupport),
+      totalAttempts: Math.max(baseSummary.totalAttempts, totalAttempts),
+    };
+  }, [baseSummary, students]);
 
   const availableSections = Array.from(
     new Set(students.map((s) => (s.section || '').trim()).filter(Boolean))
@@ -222,9 +555,17 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     (m) => gapSubjectFilter === 'ALL' || m.subject === gapSubjectFilter
   );
 
-  const tabs: Array<{ id: TeacherTab; label: string; icon: string }> = [
+  const openRequestsCount = portalRequests.filter((r) => r.status === 'OPEN').length;
+
+  const tabs: Array<{ id: TeacherTab; label: string; icon: string; badge?: number }> = [
     { id: 'OVERVIEW', label: 'Class Overview', icon: 'dashboard' },
     { id: 'STUDENTS', label: 'Student Management', icon: 'groups' },
+    {
+      id: 'REQUESTS',
+      label: 'Requests & Messages',
+      icon: 'forum',
+      badge: openRequestsCount || undefined,
+    },
     { id: 'INVITES', label: 'Student & Parent Account Management', icon: 'badge' },
     { id: 'GAPS', label: 'Learning Gap Analysis', icon: 'analytics' },
     { id: 'CHEERS', label: 'Send Cheers', icon: 'celebration' },
@@ -256,6 +597,24 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
+            onClick={() => {
+              soundService.playTapSound();
+              setShowNotifPanel((prev) => !prev);
+            }}
+            className="relative px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs rounded-xl border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
+            aria-label="Notifications"
+          >
+            <span className="material-symbols-outlined text-base">
+              {unreadCount > 0 ? 'notifications_active' : 'notifications'}
+            </span>
+            {unreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-indigo-500 text-white text-[10px] font-black leading-none">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => void loadDashboard()}
             disabled={isLoading}
             className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold text-xs rounded-xl border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -279,7 +638,30 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
         </div>
       </header>
 
-      {/* Exactly 5 Clean Navigation Tabs */}
+      {/* Live Notification Center */}
+      {showNotifPanel && (
+        <PortalNotificationsPanel
+          notifications={notifications}
+          unreadCount={unreadCount}
+          accent="indigo"
+          title="Classroom Notifications"
+          onMarkRead={(id) => portalNotificationsService.markNotificationRead(id)}
+          onMarkAllRead={() =>
+            portalNotificationsService.markAllNotificationsRead(
+              notifications.filter((n) => !n.isRead).map((n) => n.id)
+            )
+          }
+          onSelectNotification={(n) => {
+            if (n.relatedRequestId) {
+              setActiveTab('REQUESTS');
+              setShowNotifPanel(false);
+            }
+          }}
+          onClose={() => setShowNotifPanel(false)}
+        />
+      )}
+
+      {/* Navigation Tabs */}
       <nav className="flex items-center gap-2 border-b border-slate-200 pb-3 overflow-x-auto">
         {tabs.map((tab) => (
           <button
@@ -300,6 +682,17 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
           >
             <span className="material-symbols-outlined text-lg">{tab.icon}</span>
             <span>{tab.label}</span>
+            {tab.badge ? (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                  activeTab === tab.id
+                    ? 'bg-white text-indigo-700'
+                    : 'bg-amber-500 text-white'
+                }`}
+              >
+                {tab.badge}
+              </span>
+            ) : null}
           </button>
         ))}
       </nav>
@@ -650,6 +1043,24 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* SECTION 2A: LIVE PARENT & STUDENT REQUESTS */}
+      {activeTab === 'REQUESTS' && (
+        <TeacherRequestsPanel
+          teacherUid={fbUid}
+          teacherName={authUser?.name || 'Class Teacher'}
+          requests={portalRequests}
+          students={students.map((s) => ({
+            id: s.id,
+            firebaseUid: s.firebaseUid,
+            name: s.name,
+            grade: s.grade,
+            section: s.section,
+            parents: s.parents,
+          }))}
+          error={requestsError}
+        />
       )}
 
       {/* SECTION 2B: STUDENT & PARENT ACCOUNT MANAGEMENT (INVITATION CODES & EXPORTS) */}

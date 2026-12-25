@@ -250,6 +250,12 @@ export default function App() {
           setAccessDeniedNotice(null);
           if (normalizedUser.role === 'STUDENT') {
             setStudent((prev) => bindStudentToAuthUser(prev, normalizedUser));
+            if (normalizedUser.assignedTeacherUid) {
+              firestoreService.setActiveTeacherUid(
+                normalizedUser.assignedTeacherUid,
+                normalizedUser.firebaseUid || undefined
+              );
+            }
           }
           enforceRoute(normalizedUser, window.location.pathname, window.location.search);
         } else {
@@ -442,6 +448,12 @@ export default function App() {
       const bound = bindStudentToAuthUser(student, normalizedUser);
       setStudent(bound);
       storageService.saveStudent(bound);
+      if (normalizedUser.assignedTeacherUid) {
+        firestoreService.setActiveTeacherUid(
+          normalizedUser.assignedTeacherUid,
+          normalizedUser.firebaseUid || undefined
+        );
+      }
     }
 
     navigate(ROLE_DASHBOARD_PATH[normalizedUser.role], { replace: true });
@@ -455,6 +467,7 @@ export default function App() {
         // Non-blocking Firebase sign-out cleanup
       });
     }
+    firestoreService.clearCachedTeacherAssignments();
     await authService.logout();
     setAuthUser(null);
     setAccessDeniedNotice(null);

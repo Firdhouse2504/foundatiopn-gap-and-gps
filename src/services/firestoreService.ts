@@ -7,6 +7,7 @@ import {
   addDoc,
   collection,
   getDocs,
+  onSnapshot,
   query,
   where,
   orderBy,
@@ -125,9 +126,87 @@ export interface FirestoreQuizAttemptRecord {
   createdAt?: any;
 }
 
+export interface FirestoreParentLinkRecord {
+  id: string;
+  parentUid: string;
+  studentUid: string;
+  teacherUid: string;
+  parentName: string;
+  parentEmail?: string;
+  studentName: string;
+  teacherName: string;
+  grade: 'Class 3' | 'Class 4' | 'Class 5';
+  section?: string;
+  linkedBy?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface LiveParentChildBundle {
+  link: FirestoreParentLinkRecord;
+  profile: FirestoreStudentRecord | null;
+  activities: FirestoreActivityRecord[];
+  quizAttempts: FirestoreQuizAttemptRecord[];
+}
+
+function toTimestampMillis(value: any): number {
+  if (!value) return 0;
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+  if (typeof value?.toMillis === 'function') return value.toMillis();
+  if (typeof value?.seconds === 'number') return value.seconds * 1000;
+  return 0;
+}
+
+function sortByTimestampDesc<T>(items: T[], field: keyof T): T[] {
+  return [...items].sort(
+    (a, b) => toTimestampMillis(b[field]) - toTimestampMillis(a[field])
+  );
+}
+
 class FirestoreService {
   // Serialize profile syncs per UID so rapid/duplicate calls never race getDoc -> setDoc
   private profileSyncQueues = new Map<string, Promise<void>>();
+  private cachedTeacherUidByStudent = new Map<string, string>();
+
+  public setActiveTeacherUid(teacherUid?: string | null, studentUid?: string | null): void {
+    const sUid = String(studentUid || auth.currentUser?.uid || '').trim();
+    const cleaned = String(teacherUid || '').trim();
+    if (sUid && ID_PATTERN.test(sUid) && cleaned && ID_PATTERN.test(cleaned)) {
+      this.cachedTeacherUidByStudent.set(sUid, cleaned);
+    }
+  }
+
+  /**
+   * Resolves the student's verified assigned teacherUid directly from `/teacherAssignments/{uid}`
+   * so studyActivities, quizAttempts, and loginLogs always satisfy `matchesAssignedTeacher`.
+   */
+  public async resolveAssignedTeacherUidForStudent(studentUid: string): Promise<string> {
+    if (!studentUid || !ID_PATTERN.test(studentUid)) return '';
+    if (this.cachedTeacherUidByStudent.has(studentUid)) {
+      return this.cachedTeacherUidByStudent.get(studentUid) || '';
+    }
+    try {
+      const snap = await getDoc(doc(db, 'teacherAssignments', studentUid));
+      if (snap.exists()) {
+        const uid = String(snap.data()?.teacherUid || '').trim();
+        const validUid = uid && ID_PATTERN.test(uid) ? uid : '';
+        this.cachedTeacherUidByStudent.set(studentUid, validUid);
+        return validUid;
+      }
+      this.cachedTeacherUidByStudent.set(studentUid, '');
+      return '';
+    } catch {
+      return '';
+    }
+  }
+
+  public clearCachedTeacherAssignments(): void {
+    this.cachedTeacherUidByStudent.clear();
+  }
 
   private isReadyForWrites(): string | null {
     const user = auth.currentUser;
@@ -356,8 +435,12 @@ class FirestoreService {
       createdAt: serverTimestamp(),
     };
 
-    if (params.teacherUid && ID_PATTERN.test(params.teacherUid)) {
-      payload.teacherUid = params.teacherUid;
+    // Resolve verified teacherUid from teacherAssignments/{uid} so the teacher's live dashboard receives this activity
+    const resolvedTeacherUid =
+      (params.teacherUid && ID_PATTERN.test(params.teacherUid) ? params.teacherUid : '') ||
+      (await this.resolveAssignedTeacherUidForStudent(uid));
+    if (resolvedTeacherUid && ID_PATTERN.test(resolvedTeacherUid)) {
+      payload.teacherUid = resolvedTeacherUid;
     }
     if (params.skillId) {
       payload.skillId = clampString(params.skillId, 64);
@@ -415,8 +498,11 @@ class FirestoreService {
       timeSpentMs: clampNumber(params.timeSpentMs ?? 0, 0, 3600000),
       createdAt: serverTimestamp(),
     };
-    if (params.teacherUid && ID_PATTERN.test(params.teacherUid)) {
-      payload.teacherUid = params.teacherUid;
+    const resolvedTeacherUid =
+      (params.teacherUid && ID_PATTERN.test(params.teacherUid) ? params.teacherUid : '') ||
+      (await this.resolveAssignedTeacherUidForStudent(uid));
+    if (resolvedTeacherUid && ID_PATTERN.test(resolvedTeacherUid)) {
+      payload.teacherUid = resolvedTeacherUid;
     }
 
     try {
@@ -462,11 +548,11 @@ class FirestoreService {
 
     const useTeacherScope = Boolean(scopeTeacherUid && ID_PATTERN.test(scopeTeacherUid));
 
+    // Avoid composite-index requirements by filtering with where(...) + limit(...) and sorting client-side
     const studentsQuery = useTeacherScope
       ? query(
           collection(db, 'students'),
           where('teacherUid', '==', scopeTeacherUid),
-          orderBy('updatedAt', 'desc'),
           limit(100)
         )
       : query(collection(db, 'students'), orderBy('updatedAt', 'desc'), limit(100));
@@ -475,19 +561,17 @@ class FirestoreService {
       ? query(
           collection(db, 'studyActivities'),
           where('teacherUid', '==', scopeTeacherUid),
-          orderBy('createdAt', 'desc'),
-          limit(50)
+          limit(100)
         )
-      : query(collection(db, 'studyActivities'), orderBy('createdAt', 'desc'), limit(50));
+      : query(collection(db, 'studyActivities'), orderBy('createdAt', 'desc'), limit(100));
 
     const attemptsQuery = useTeacherScope
       ? query(
           collection(db, 'quizAttempts'),
           where('teacherUid', '==', scopeTeacherUid),
-          orderBy('createdAt', 'desc'),
-          limit(50)
+          limit(100)
         )
-      : query(collection(db, 'quizAttempts'), orderBy('createdAt', 'desc'), limit(50));
+      : query(collection(db, 'quizAttempts'), orderBy('createdAt', 'desc'), limit(100));
 
     const [studentsSnap, activitiesSnap, attemptsSnap] = await Promise.all([
       getDocs(studentsQuery).catch((err) => handleFirestoreError(err, OperationType.LIST, 'students')),
@@ -499,18 +583,27 @@ class FirestoreService {
       ),
     ]);
 
-    const students = studentsSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<FirestoreStudentRecord, 'id'>),
-    }));
-    const activities = activitiesSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<FirestoreActivityRecord, 'id'>),
-    }));
-    const quizAttempts = attemptsSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<FirestoreQuizAttemptRecord, 'id'>),
-    }));
+    const students = sortByTimestampDesc(
+      studentsSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FirestoreStudentRecord, 'id'>),
+      })),
+      'updatedAt'
+    );
+    const activities = sortByTimestampDesc(
+      activitiesSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FirestoreActivityRecord, 'id'>),
+      })),
+      'createdAt'
+    );
+    const quizAttempts = sortByTimestampDesc(
+      attemptsSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FirestoreQuizAttemptRecord, 'id'>),
+      })),
+      'createdAt'
+    );
 
     const totalStudySeconds = students.reduce((s, st) => s + (st.studyTimeSeconds || 0), 0);
     const totalLessonsCompleted = students.reduce((s, st) => s + (st.completedLessonsCount || 0), 0);
@@ -531,6 +624,260 @@ class FirestoreService {
       totalPuzzlesSolved,
       bestClassStreak,
     };
+  }
+
+  /**
+   * Real-time Firestore subscription for the Teacher Dashboard:
+   * streams assigned students, their linked parents, study activities, and quiz attempts.
+   */
+  public subscribeToClassroomFirestore(
+    options: { teacherUid: string; isAdmin: boolean },
+    onUpdate: (data: {
+      students: FirestoreStudentRecord[];
+      activities: FirestoreActivityRecord[];
+      quizAttempts: FirestoreQuizAttemptRecord[];
+      parentLinks: FirestoreParentLinkRecord[];
+    }) => void,
+    onError?: (err: unknown) => void
+  ): () => void {
+    const activeUid = auth.currentUser?.uid;
+    if (!activeUid || !auth.currentUser?.emailVerified) {
+      return () => {};
+    }
+
+    const useTeacherScope = !options.isAdmin && Boolean(options.teacherUid && ID_PATTERN.test(options.teacherUid));
+    let students: FirestoreStudentRecord[] = [];
+    let activities: FirestoreActivityRecord[] = [];
+    let quizAttempts: FirestoreQuizAttemptRecord[] = [];
+    let parentLinks: FirestoreParentLinkRecord[] = [];
+
+    const emit = () => {
+      onUpdate({ students, activities, quizAttempts, parentLinks });
+    };
+
+    const studentsQuery = useTeacherScope
+      ? query(collection(db, 'students'), where('teacherUid', '==', options.teacherUid), limit(100))
+      : query(collection(db, 'students'), limit(100));
+    const activitiesQuery = useTeacherScope
+      ? query(collection(db, 'studyActivities'), where('teacherUid', '==', options.teacherUid), limit(100))
+      : query(collection(db, 'studyActivities'), limit(100));
+    const attemptsQuery = useTeacherScope
+      ? query(collection(db, 'quizAttempts'), where('teacherUid', '==', options.teacherUid), limit(100))
+      : query(collection(db, 'quizAttempts'), limit(100));
+    const linksQuery = useTeacherScope
+      ? query(collection(db, 'parentStudentLinks'), where('teacherUid', '==', options.teacherUid), limit(100))
+      : query(collection(db, 'parentStudentLinks'), limit(100));
+
+    const unsubs = [
+      onSnapshot(
+        studentsQuery,
+        (snap) => {
+          students = sortByTimestampDesc(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FirestoreStudentRecord, 'id'>) })),
+            'updatedAt'
+          );
+          emit();
+        },
+        (err) => onError?.(err)
+      ),
+      onSnapshot(
+        activitiesQuery,
+        (snap) => {
+          activities = sortByTimestampDesc(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FirestoreActivityRecord, 'id'>) })),
+            'createdAt'
+          );
+          emit();
+        },
+        (err) => onError?.(err)
+      ),
+      onSnapshot(
+        attemptsQuery,
+        (snap) => {
+          quizAttempts = sortByTimestampDesc(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FirestoreQuizAttemptRecord, 'id'>) })),
+            'createdAt'
+          );
+          emit();
+        },
+        (err) => onError?.(err)
+      ),
+      onSnapshot(
+        linksQuery,
+        (snap) => {
+          parentLinks = sortByTimestampDesc(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FirestoreParentLinkRecord, 'id'>) })),
+            'updatedAt'
+          );
+          emit();
+        },
+        (err) => onError?.(err)
+      ),
+    ];
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }
+
+  /**
+   * Real-time Firestore subscription for the Parent Portal:
+   * watches strictly `/parentStudentLinks` where `parentUid == activeUid`, then subscribes
+   * to each verified linked child's profile, activities, and quiz attempts.
+   */
+  public subscribeToParentChildrenFirestore(
+    parentUid: string,
+    onUpdate: (bundles: LiveParentChildBundle[]) => void,
+    onError?: (err: unknown) => void
+  ): () => void {
+    if (!auth.currentUser || auth.currentUser.uid !== parentUid || !auth.currentUser.emailVerified) {
+      return () => {};
+    }
+
+    const childUnsubs = new Map<string, Array<() => void>>();
+    const bundleMap = new Map<string, LiveParentChildBundle>();
+
+    const emit = () => {
+      const sorted = Array.from(bundleMap.values()).sort((a, b) =>
+        (a.link.studentName || '').localeCompare(b.link.studentName || '')
+      );
+      onUpdate(sorted);
+    };
+
+    const cleanupChild = (studentUid: string) => {
+      const fns = childUnsubs.get(studentUid);
+      if (fns) {
+        fns.forEach((fn) => fn());
+        childUnsubs.delete(studentUid);
+      }
+      bundleMap.delete(studentUid);
+    };
+
+    const linksQuery = query(
+      collection(db, 'parentStudentLinks'),
+      where('parentUid', '==', parentUid),
+      limit(20)
+    );
+
+    const linksUnsub = onSnapshot(
+      linksQuery,
+      (snap) => {
+        const currentIds = new Set<string>();
+        snap.docs.forEach((d) => {
+          const link = { id: d.id, ...(d.data() as Omit<FirestoreParentLinkRecord, 'id'>) };
+          if (!link.studentUid || !ID_PATTERN.test(link.studentUid)) return;
+          currentIds.add(link.studentUid);
+
+          const existing = bundleMap.get(link.studentUid);
+          if (existing) {
+            existing.link = link;
+          } else {
+            bundleMap.set(link.studentUid, {
+              link,
+              profile: null,
+              activities: [],
+              quizAttempts: [],
+            });
+          }
+
+          if (!childUnsubs.has(link.studentUid)) {
+            const sUid = link.studentUid;
+            const uProfile = onSnapshot(
+              doc(db, 'students', sUid),
+              (sSnap) => {
+                const entry = bundleMap.get(sUid);
+                if (!entry) return;
+                entry.profile = sSnap.exists()
+                  ? ({ id: sSnap.id, ...(sSnap.data() as Omit<FirestoreStudentRecord, 'id'>) } as FirestoreStudentRecord)
+                  : null;
+                emit();
+              },
+              (err) => onError?.(err)
+            );
+            const uActs = onSnapshot(
+              query(collection(db, 'studyActivities'), where('ownerId', '==', sUid), limit(40)),
+              (aSnap) => {
+                const entry = bundleMap.get(sUid);
+                if (!entry) return;
+                entry.activities = sortByTimestampDesc(
+                  aSnap.docs.map((ad) => ({
+                    id: ad.id,
+                    ...(ad.data() as Omit<FirestoreActivityRecord, 'id'>),
+                  })),
+                  'createdAt'
+                );
+                emit();
+              },
+              () => {
+                // Keep profile visible even if activity query hits transient permission error
+              }
+            );
+            const uAttempts = onSnapshot(
+              query(collection(db, 'quizAttempts'), where('ownerId', '==', sUid), limit(40)),
+              (qSnap) => {
+                const entry = bundleMap.get(sUid);
+                if (!entry) return;
+                entry.quizAttempts = sortByTimestampDesc(
+                  qSnap.docs.map((qd) => ({
+                    id: qd.id,
+                    ...(qd.data() as Omit<FirestoreQuizAttemptRecord, 'id'>),
+                  })),
+                  'createdAt'
+                );
+                emit();
+              },
+              () => {
+                // Keep profile visible even if attempts query hits transient permission error
+              }
+            );
+            childUnsubs.set(sUid, [uProfile, uActs, uAttempts]);
+          }
+        });
+
+        for (const oldUid of Array.from(childUnsubs.keys())) {
+          if (!currentIds.has(oldUid)) {
+            cleanupChild(oldUid);
+          }
+        }
+        emit();
+      },
+      (err) => onError?.(err)
+    );
+
+    return () => {
+      linksUnsub();
+      for (const oldUid of Array.from(childUnsubs.keys())) {
+        cleanupChild(oldUid);
+      }
+    };
+  }
+
+  /**
+   * Real-time subscription to the Student's own `/students/{uid}` summary document.
+   */
+  public subscribeToStudentProfile(
+    studentUid: string,
+    onUpdate: (profile: FirestoreStudentRecord | null) => void,
+    onError?: (err: unknown) => void
+  ): () => void {
+    if (!auth.currentUser || auth.currentUser.uid !== studentUid || !auth.currentUser.emailVerified) {
+      return () => {};
+    }
+    return onSnapshot(
+      doc(db, 'students', studentUid),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        const record = { id: snap.id, ...(snap.data() as Omit<FirestoreStudentRecord, 'id'>) };
+        if (record.teacherUid && ID_PATTERN.test(record.teacherUid)) {
+          this.cachedTeacherUidByStudent.set(studentUid, record.teacherUid);
+        }
+        onUpdate(record);
+      },
+      (err) => onError?.(err)
+    );
   }
   // ==========================================
   // AUTHENTICATED USER & LOGIN ACTIVITY (FIRESTORE)
@@ -656,8 +1003,11 @@ class FirestoreService {
       loginTime,
       createdAt: serverTimestamp(),
     };
-    if (params.teacherUid && ID_PATTERN.test(params.teacherUid)) {
-      payload.teacherUid = params.teacherUid;
+    const resolvedTeacherUid =
+      (params.teacherUid && ID_PATTERN.test(params.teacherUid) ? params.teacherUid : '') ||
+      (params.role === 'STUDENT' ? await this.resolveAssignedTeacherUidForStudent(fbUser.uid) : '');
+    if (resolvedTeacherUid && ID_PATTERN.test(resolvedTeacherUid)) {
+      payload.teacherUid = resolvedTeacherUid;
     }
 
     try {
@@ -769,6 +1119,7 @@ class FirestoreService {
     studentUid: string;
     teacherUid?: string;
     parentName: string;
+    parentEmail?: string;
     studentName: string;
     teacherName?: string;
     grade: 'Class 3' | 'Class 4' | 'Class 5';
@@ -785,6 +1136,9 @@ class FirestoreService {
       params.grade === 'Class 3' || params.grade === 'Class 4' || params.grade === 'Class 5'
         ? params.grade
         : 'Class 5';
+    const safeParentEmail = params.parentEmail
+      ? clampString(params.parentEmail.toLowerCase(), 160, '')
+      : '';
 
     try {
       const linkRef = doc(db, 'parentStudentLinks', linkId);
@@ -795,6 +1149,7 @@ class FirestoreService {
           studentUid: params.studentUid,
           teacherUid: safeTeacherUid,
           parentName: clampString(params.parentName, 100, 'Parent'),
+          ...(safeParentEmail ? { parentEmail: safeParentEmail } : {}),
           studentName: clampString(params.studentName, 100, 'Student'),
           teacherName: clampString(params.teacherName, 100, ''),
           grade: safeGrade,
@@ -808,6 +1163,7 @@ class FirestoreService {
           teacherUid: safeTeacherUid,
           teacherName: clampString(params.teacherName, 100, ''),
           parentName: clampString(params.parentName, 100, 'Parent'),
+          ...(safeParentEmail ? { parentEmail: safeParentEmail } : {}),
           studentName: clampString(params.studentName, 100, 'Student'),
           grade: safeGrade,
           section: clampString(params.section, 12, ''),

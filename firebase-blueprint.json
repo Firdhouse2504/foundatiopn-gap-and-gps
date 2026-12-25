@@ -393,6 +393,11 @@
           "type": "string",
           "maxLength": 100
         },
+        "parentEmail": {
+          "type": "string",
+          "description": "Linked parent email visible only to parent, student, assigned teacher, or admin",
+          "maxLength": 160
+        },
         "studentName": {
           "type": "string",
           "maxLength": 100
@@ -685,6 +690,198 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PortalRequest": {
+      "title": "PortalRequest",
+      "description": "Cross-role request or message submitted by a Parent or Student to the assigned Class Teacher, with teacher reply and optional student notification flag.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["PARENT", "STUDENT"]
+        },
+        "recipientTeacherUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "recipientTeacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "studentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "parentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["MESSAGE", "SUPPORT", "PROGRESS", "SCHEDULE", "HOMEWORK", "TECHNICAL", "LINK_REQUEST"]
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "REPLIED", "RESOLVED"]
+        },
+        "teacherReply": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "repliedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "repliedByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "notifyStudent": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "repliedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requestId",
+        "senderUid",
+        "senderName",
+        "senderRole",
+        "recipientTeacherUid",
+        "studentUid",
+        "studentName",
+        "category",
+        "subject",
+        "message",
+        "status",
+        "notifyStudent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Persistent real-time notification delivered to a single verified recipient (Teacher, Parent, or Student).",
+      "type": "object",
+      "properties": {
+        "notificationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "recipientRole": {
+          "type": "string",
+          "enum": ["TEACHER", "PARENT", "STUDENT"]
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["TEACHER", "PARENT", "STUDENT"]
+        },
+        "type": {
+          "type": "string",
+          "enum": ["NEW_REQUEST", "REQUEST_REPLY", "REQUEST_RESOLVED", "TEACHER_UPDATE", "STUDENT_ALERT", "SYSTEM_LINK"]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "relatedRequestId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "relatedStudentUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "relatedStudentName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "readAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "notificationId",
+        "recipientUid",
+        "recipientRole",
+        "senderUid",
+        "senderName",
+        "senderRole",
+        "type",
+        "title",
+        "body",
+        "isRead",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -723,6 +920,14 @@
     "/invitations/{inviteId}": {
       "schema": { "$ref": "#/entities/RegistrationInvite" },
       "description": "Teacher-controlled single-use registration invitation metadata scoped strictly to owning teacher or admin (never public, no plaintext codes)."
+    },
+    "/portalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PortalRequest" },
+      "description": "Parent and Student requests/messages addressed to the assigned Class Teacher with teacher reply and status tracking."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Personal real-time notification inbox strictly scoped to recipientUid with unread state and mark-as-read support."
     }
   }
 }

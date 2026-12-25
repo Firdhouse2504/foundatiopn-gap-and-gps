@@ -6,6 +6,8 @@ import { puzzleStreakService } from '../services/puzzleStreakService';
 import { authService, AuthUser } from '../services/authService';
 import { MyRankCard } from '../components/MyRankCard';
 import { StudentCheersPanel } from '../components/StudentCheersPanel';
+import { StudentMessagesPanel } from '../components/StudentMessagesPanel';
+import { firestoreService } from '../services/firestoreService';
 
 interface HomeViewProps {
   student: Student;
@@ -23,9 +25,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onStartSkillLesson,
   onStartQuickPractice,
 }) => {
-  const [teacherInfo, setTeacherInfo] = useState<{ name: string; section?: string } | null>(() =>
-    authUser?.assignedTeacherName
-      ? { name: authUser.assignedTeacherName, section: authUser.section }
+  const [teacherInfo, setTeacherInfo] = useState<{
+    uid?: string;
+    name: string;
+    section?: string;
+  } | null>(() =>
+    authUser?.assignedTeacherName || authUser?.assignedTeacherUid
+      ? {
+          uid: authUser.assignedTeacherUid || undefined,
+          name: authUser.assignedTeacherName || 'Class Teacher',
+          section: authUser.section,
+        }
       : null
   );
 
@@ -35,8 +45,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
       .getStudentMyTeacher()
       .then((res) => {
         if (cancelled) return;
-        if (res.teacherName) {
-          setTeacherInfo({ name: res.teacherName, section: res.section || undefined });
+        if (res.teacherUid) {
+          firestoreService.setActiveTeacherUid(res.teacherUid, authUser?.firebaseUid || undefined);
+        }
+        if (res.teacherName || res.teacherUid) {
+          setTeacherInfo({
+            uid: res.teacherUid || undefined,
+            name: res.teacherName || 'Class Teacher',
+            section: res.section || undefined,
+          });
         } else if (res.section) {
           setTeacherInfo((prev) => (prev ? { ...prev, section: res.section || undefined } : null));
         }
@@ -47,7 +64,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [authUser?.id, authUser?.assignedTeacherName, authUser?.section]);
+  }, [authUser?.id, authUser?.firebaseUid, authUser?.assignedTeacherUid, authUser?.assignedTeacherName, authUser?.section]);
   const currentSubject = student.activeSubject || 'MATH';
   const subjectSkills = getSkillsForSubject(currentSubject);
 
@@ -106,6 +123,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* My Cheers (Read-Only Teacher Appreciation & New Cheer Notification) */}
       <StudentCheersPanel />
+
+      {/* Live Teacher Messages, Notifications & Ask My Teacher */}
+      <StudentMessagesPanel
+        student={student}
+        teacherUid={teacherInfo?.uid || authUser?.assignedTeacherUid || ''}
+        teacherName={teacherInfo?.name || authUser?.assignedTeacherName || ''}
+      />
 
       {/* Main "What to do next" Hero Card */}
       <div

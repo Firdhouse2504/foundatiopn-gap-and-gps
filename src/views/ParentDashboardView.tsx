@@ -1,7 +1,16 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { authService, AuthUser } from '../services/authService';
 import { cheersService, StudentCheer } from '../services/cheersService';
 import { rankingService, ClassRankInfo } from '../services/rankingService';
+import { auth } from '../services/firebase';
+import { firestoreService, LiveParentChildBundle } from '../services/firestoreService';
+import {
+  portalNotificationsService,
+  PortalNotificationRecord,
+  PortalRequestRecord,
+} from '../services/portalNotificationsService';
+import { PortalNotificationsPanel } from '../components/PortalNotificationsPanel';
+import { ParentMessagesPanel } from '../components/ParentMessagesPanel';
 import { Student } from '../types';
 import { FOUNDATIONAL_SKILLS } from '../data/skillsData';
 import { soundService } from '../services/soundService';
@@ -12,10 +21,11 @@ interface ParentDashboardViewProps {
   onLogout: () => void;
 }
 
-type ParentTab = 'OVERVIEW' | 'PROGRESS' | 'ACTIVITY' | 'SUGGESTIONS';
+type ParentTab = 'OVERVIEW' | 'PROGRESS' | 'ACTIVITY' | 'MESSAGES' | 'SUGGESTIONS';
 
 interface LinkedChildSummary {
   id: string;
+  firebaseUid?: string | null;
   name: string;
   email: string;
   grade: string;
@@ -234,6 +244,15 @@ function getSkillSubject(skillId?: string): 'MATH' | 'ENGLISH' {
   return found?.subjectType === 'ENGLISH' ? 'ENGLISH' : 'MATH';
 }
 
+function toIsoString(ts: any): string {
+  if (!ts) return '';
+  if (typeof ts === 'string') return ts;
+  if (typeof ts === 'number') return new Date(ts).toISOString();
+  if (typeof ts?.toDate === 'function') return ts.toDate().toISOString();
+  if (typeof ts?.seconds === 'number') return new Date(ts.seconds * 1000).toISOString();
+  return '';
+}
+
 function formatShortDate(iso?: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -272,11 +291,68 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [isLoadingCheers, setIsLoadingCheers] = useState(false);
   const [childRank, setChildRank] = useState<ClassRankInfo | null>(null);
 
+  // Real-time Firestore state for notifications, messages, and linked children
+  const [fbUid, setFbUid] = useState<string>(() =>
+    auth.currentUser?.emailVerified ? auth.currentUser.uid : ''
+  );
+  const [notifications, setNotifications] = useState<PortalNotificationRecord[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+  const [portalRequests, setPortalRequests] = useState<PortalRequestRecord[]>([]);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [liveBundles, setLiveBundles] = useState<LiveParentChildBundle[]>([]);
+
   // Child link request form
   const [showAddChildForm, setShowAddChildForm] = useState(false);
   const [linkIdentifier, setLinkIdentifier] = useState('');
   const [linkNotice, setLinkNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSubmittingLink, setIsSubmittingLink] = useState(false);
+
+  useEffect(() => {
+    const unsubAuth = auth.onAuthStateChanged((user) => {
+      setFbUid(user?.emailVerified ? user.uid : '');
+    });
+    return () => unsubAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!fbUid) {
+      setNotifications([]);
+      setUnreadCount(0);
+      setPortalRequests([]);
+      setLiveBundles([]);
+      return;
+    }
+
+    const unsubNotifs = portalNotificationsService.subscribeToNotifications(
+      fbUid,
+      (data) => {
+        setNotifications(data.notifications);
+        setUnreadCount(data.unreadCount);
+      }
+    );
+    const unsubReqs = portalNotificationsService.subscribeToPortalRequests(
+      'PARENT',
+      fbUid,
+      (list) => {
+        setPortalRequests(list);
+        setRequestsError(null);
+      },
+      () => {
+        setRequestsError('Could not load live messages right now. Please refresh.');
+      }
+    );
+    const unsubChildren = firestoreService.subscribeToParentChildrenFirestore(
+      fbUid,
+      (bundles) => setLiveBundles(bundles)
+    );
+
+    return () => {
+      unsubNotifs();
+      unsubReqs();
+      unsubChildren();
+    };
+  }, [fbUid]);
 
   const loadParentData = useCallback(async () => {
     setIsLoading(true);
@@ -304,8 +380,146 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     void loadParentData();
   }, [loadParentData]);
 
+  // Merge live Firestore child bundles with server-fetched summaries
+  const mergedChildren = useMemo<LinkedChildSummary[]>(() => {
+    const byUid = new Map<string, LiveParentChildBundle>();
+    liveBundles.forEach((b) => {
+      if (b.link.studentUid) byUid.set(b.link.studentUid, b);
+    });
+    const matchedUids = new Set<string>();
+
+    const merged = linkedChildren.map((child) => {
+      const key = (child.firebaseUid && byUid.has(child.firebaseUid) ? child.firebaseUid : '') ||
+        (byUid.has(child.id) ? child.id : '');
+      if (!key) return child;
+      matchedUids.add(key);
+      const bundle = byUid.get(key)!;
+      const prof = bundle.profile;
+      const totalAttempts = prof?.quizAttemptsCount ?? child.metrics.totalAttempts;
+      const correctCount = prof?.quizCorrectCount ?? child.metrics.correctCount;
+      const accuracyRate =
+        totalAttempts > 0 ? Math.round((correctCount / totalAttempts) * 100) : child.metrics.accuracyRate;
+
+      const fsAttempts = bundle.quizAttempts.map((a) => ({
+        id: a.id,
+        skillId: a.skillId,
+        attemptType: a.attemptType,
+        questionPrompt: a.questionPrompt,
+        isCorrect: a.isCorrect,
+        timestamp: toIsoString(a.createdAt),
+      }));
+      const mergedAttempts = fsAttempts.length > 0 ? fsAttempts : child.recentAttempts;
+
+      const fsEvents = bundle.activities.map((act) => ({
+        id: act.id,
+        eventType: act.eventType,
+        skillId: act.skillId,
+        timestamp: toIsoString(act.createdAt),
+      }));
+      const mergedEvents = fsEvents.length > 0 ? fsEvents : child.recentEvents;
+
+      const completedLessons = Math.max(
+        child.completedLessonsCount,
+        prof?.completedLessonsCount ?? 0
+      );
+      const learningMins = Math.max(
+        child.learningTimeMinutes,
+        prof?.studyTimeSeconds ? Math.round(prof.studyTimeSeconds / 60) : 0
+      );
+
+      return {
+        ...child,
+        firebaseUid: key,
+        assignedTeacherUid:
+          bundle.link.teacherUid || prof?.teacherUid || child.assignedTeacherUid,
+        assignedTeacherName:
+          bundle.link.teacherName || prof?.teacherName || child.assignedTeacherName,
+        grade: prof?.grade || bundle.link.grade || child.grade,
+        section: prof?.section || bundle.link.section || child.section,
+        creditPoints: Math.max(child.creditPoints, prof?.creditPoints ?? 0),
+        completedLessonsCount: completedLessons,
+        learningTimeMinutes: learningMins,
+        lastActiveAt: toIsoString(prof?.updatedAt) || child.lastActiveAt,
+        isActive: child.isActive || Boolean(prof && (completedLessons > 0 || totalAttempts > 0)),
+        metrics: {
+          totalAttempts: Math.max(totalAttempts, mergedAttempts.length),
+          correctCount,
+          accuracyRate,
+        },
+        recentAttempts: mergedAttempts,
+        recentEvents: mergedEvents,
+      };
+    });
+
+    // Include Firestore-only linked children (ensures continuity across cold serverless restarts)
+    liveBundles.forEach((bundle) => {
+      const sUid = bundle.link.studentUid;
+      if (!sUid || matchedUids.has(sUid)) return;
+      const prof = bundle.profile;
+      const totalAttempts = prof?.quizAttemptsCount ?? bundle.quizAttempts.length;
+      const correctCount =
+        prof?.quizCorrectCount ?? bundle.quizAttempts.filter((a) => a.isCorrect).length;
+      const masteredCount = prof?.masteredSkillCount ?? 0;
+      const overallProgress = Math.min(100, Math.round((masteredCount / 17) * 100));
+
+      merged.push({
+        id: sUid,
+        firebaseUid: sUid,
+        name: prof?.name || bundle.link.studentName || 'Student',
+        email: '',
+        grade: prof?.grade || bundle.link.grade || 'Class 5',
+        section: prof?.section || bundle.link.section || '',
+        assignedTeacherUid: bundle.link.teacherUid || prof?.teacherUid || '',
+        assignedTeacherName: bundle.link.teacherName || prof?.teacherName || '',
+        language: prof?.language || 'English',
+        creditPoints: prof?.creditPoints ?? 0,
+        completedLessonsCount: prof?.completedLessonsCount ?? 0,
+        learningTimeMinutes: prof?.studyTimeSeconds ? Math.round(prof.studyTimeSeconds / 60) : 0,
+        overallProgress,
+        mathProgress: overallProgress,
+        englishProgress: 0,
+        mathAccuracy: totalAttempts > 0 ? Math.round((correctCount / totalAttempts) * 100) : null,
+        englishAccuracy: null,
+        masteredSkillIds: [],
+        needsSupportSkillIds: [],
+        activeSkillId: prof?.activeSkillId || 'num-rec',
+        needsSupport: false,
+        isActive: Boolean(prof && (prof.completedLessonsCount > 0 || totalAttempts > 0)),
+        lastActiveAt: toIsoString(prof?.updatedAt) || '',
+        sessionCount: 0,
+        metrics: {
+          totalAttempts,
+          correctCount,
+          accuracyRate: totalAttempts > 0 ? Math.round((correctCount / totalAttempts) * 100) : 0,
+        },
+        recentAttempts: bundle.quizAttempts.map((a) => ({
+          id: a.id,
+          skillId: a.skillId,
+          attemptType: a.attemptType,
+          questionPrompt: a.questionPrompt,
+          isCorrect: a.isCorrect,
+          timestamp: toIsoString(a.createdAt),
+        })),
+        recentEvents: bundle.activities.map((act) => ({
+          id: act.id,
+          eventType: act.eventType,
+          skillId: act.skillId,
+          timestamp: toIsoString(act.createdAt),
+        })),
+      });
+    });
+
+    return merged;
+  }, [linkedChildren, liveBundles]);
+
   useEffect(() => {
-    const activeId = selectedChildId || linkedChildren[0]?.id || '';
+    if (!selectedChildId && mergedChildren.length > 0) {
+      setSelectedChildId(mergedChildren[0].id);
+    }
+  }, [mergedChildren, selectedChildId]);
+
+  useEffect(() => {
+    const activeId = selectedChildId || mergedChildren[0]?.id || '';
     if (!activeId) {
       setChildCheers([]);
       setChildRank(null);
@@ -335,7 +549,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedChildId, linkedChildren]);
+  }, [selectedChildId, mergedChildren]);
 
   const handleRequestChildLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -358,13 +572,20 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     }
   };
 
-  const selectedChild = linkedChildren.find((c) => c.id === selectedChildId) || linkedChildren[0] || null;
+  const selectedChild = mergedChildren.find((c) => c.id === selectedChildId) || mergedChildren[0] || null;
   const pendingRequestsCount = linkRequests.filter((r) => r.status === 'PENDING').length;
+  const repliedRequestsCount = portalRequests.filter((r) => r.status === 'REPLIED').length;
 
-  const tabs: Array<{ id: ParentTab; label: string; icon: string }> = [
+  const tabs: Array<{ id: ParentTab; label: string; icon: string; badge?: number }> = [
     { id: 'OVERVIEW', label: 'Overview', icon: 'home' },
     { id: 'PROGRESS', label: "Child's Progress", icon: 'trending_up' },
     { id: 'ACTIVITY', label: 'Learning Activity', icon: 'history' },
+    {
+      id: 'MESSAGES',
+      label: 'Messages & Requests',
+      icon: 'forum',
+      badge: repliedRequestsCount || undefined,
+    },
     { id: 'SUGGESTIONS', label: 'Suggestions for Parents', icon: 'volunteer_activism' },
   ];
 
@@ -459,6 +680,24 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
+            onClick={() => {
+              soundService.playTapSound();
+              setShowNotifPanel((prev) => !prev);
+            }}
+            className="relative px-3 py-2 bg-white hover:bg-emerald-50 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+            aria-label="Notifications"
+          >
+            <span className="material-symbols-outlined text-base">
+              {unreadCount > 0 ? 'notifications_active' : 'notifications'}
+            </span>
+            {unreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black leading-none">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => void loadParentData()}
             disabled={isLoading}
             className="px-3.5 py-2 bg-white hover:bg-emerald-50 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
@@ -481,6 +720,29 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Live Notification Center */}
+      {showNotifPanel && (
+        <PortalNotificationsPanel
+          notifications={notifications}
+          unreadCount={unreadCount}
+          accent="emerald"
+          title="Teacher Updates & Notifications"
+          onMarkRead={(id) => portalNotificationsService.markNotificationRead(id)}
+          onMarkAllRead={() =>
+            portalNotificationsService.markAllNotificationsRead(
+              notifications.filter((n) => !n.isRead).map((n) => n.id)
+            )
+          }
+          onSelectNotification={(n) => {
+            if (n.relatedRequestId) {
+              setActiveTab('MESSAGES');
+              setShowNotifPanel(false);
+            }
+          }}
+          onClose={() => setShowNotifPanel(false)}
+        />
+      )}
 
       {/* Error or Link Notice */}
       {loadError && (
@@ -506,14 +768,14 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       )}
 
       {/* Loading State */}
-      {isLoading ? (
+      {isLoading && mergedChildren.length === 0 ? (
         <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center shadow-xs space-y-3">
           <span className="material-symbols-outlined text-4xl text-emerald-600 animate-spin">
             progress_activity
           </span>
           <p className="text-sm font-semibold text-slate-600">Loading your child’s learning updates...</p>
         </div>
-      ) : linkedChildren.length === 0 ? (
+      ) : mergedChildren.length === 0 ? (
         /* Unlinked Empty State (NO demo or localStorage student fallback) */
         <div className="space-y-5">
           <div className="bg-white rounded-3xl border border-emerald-200 p-6 sm:p-8 shadow-sm space-y-6">
@@ -572,7 +834,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
           {/* Child Switcher (when multiple verified children are linked) + Add Another Child */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
-              {linkedChildren.map((child) => (
+              {mergedChildren.map((child) => (
                 <button
                   key={child.id}
                   type="button"
@@ -653,6 +915,17 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
               >
                 <span className="material-symbols-outlined text-lg">{tab.icon}</span>
                 <span>{tab.label}</span>
+                {tab.badge ? (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                      activeTab === tab.id
+                        ? 'bg-white text-emerald-700'
+                        : 'bg-emerald-600 text-white'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                ) : null}
               </button>
             ))}
           </nav>
@@ -1167,6 +1440,25 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
                 )}
               </div>
             </div>
+          )}
+
+          {activeTab === 'MESSAGES' && (
+            <ParentMessagesPanel
+              parentName={authUser?.name || 'Parent'}
+              childrenList={mergedChildren.map((c) => ({
+                id: c.id,
+                firebaseUid: c.firebaseUid,
+                name: c.name,
+                grade: c.grade,
+                section: c.section,
+                assignedTeacherUid: c.assignedTeacherUid,
+                assignedTeacherName: c.assignedTeacherName,
+              }))}
+              selectedChildId={selectedChild?.id || ''}
+              onSelectChildId={(id) => setSelectedChildId(id)}
+              requests={portalRequests}
+              error={requestsError}
+            />
           )}
 
           {selectedChild && activeTab === 'SUGGESTIONS' && (
