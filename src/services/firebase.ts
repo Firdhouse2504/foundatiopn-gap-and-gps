@@ -132,3 +132,46 @@ export async function signOutFirebase(): Promise<void> {
 export function getFirebaseUser(): User | null {
   return auth.currentUser;
 }
+
+/**
+ * Waits for Firebase Auth to finish hydrating its persisted browser session (IndexedDB).
+ * Resolves immediately if auth.currentUser is already known; falls back to null after timeoutMs.
+ */
+export function waitForFirebaseAuth(timeoutMs = 3000): Promise<User | null> {
+  if (auth.currentUser) {
+    return Promise.resolve(auth.currentUser);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (user: User | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      unsubscribe();
+      resolve(user);
+    };
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      finish(user);
+    });
+    timer = setTimeout(() => {
+      finish(auth.currentUser || null);
+    }, timeoutMs);
+  });
+}
+
+/**
+ * Returns an X-Firebase-Id-Token header when a verified Firebase user is currently signed in.
+ * Kept separate from Authorization so Google Sheets OAuth Bearer headers are never overwritten.
+ */
+export async function getFirebaseIdTokenHeader(): Promise<Record<string, string>> {
+  try {
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified) return {};
+    const token = await user.getIdToken();
+    return token ? { 'X-Firebase-Id-Token': token } : {};
+  } catch {
+    return {};
+  }
+}
+

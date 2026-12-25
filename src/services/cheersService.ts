@@ -1,3 +1,5 @@
+import { getFirebaseIdTokenHeader } from './firebase';
+
 export interface CheerPreset {
   id: string;
   emoji: string;
@@ -45,12 +47,14 @@ export const PREDEFINED_CHEER_OPTIONS: CheerPreset[] = [
 const CSRF_HEADER = { 'X-Requested-With': 'LearningGPS' };
 
 async function cheersFetch(url: string, init?: RequestInit) {
+  const fbHeader = await getFirebaseIdTokenHeader();
   const response = await fetch(url, {
     ...init,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...CSRF_HEADER,
+      ...fbHeader,
       ...(init?.headers || {}),
     },
   });

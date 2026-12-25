@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { getFirebaseIdTokenHeader } from '../services/firebase';
 import { soundService } from '../services/soundService';
 import { TeacherLoginActivityPanel } from './TeacherLoginActivityPanel';
 
@@ -106,11 +107,13 @@ interface StudentDetailResponse {
 const CSRF_HEADER = { 'X-Requested-With': 'LearningGPS' };
 
 async function monitoringFetch(url: string) {
+  const fbHeader = await getFirebaseIdTokenHeader();
   const res = await fetch(url, {
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...CSRF_HEADER,
+      ...fbHeader,
     },
   });
   const data = await res.json().catch(() => ({}));

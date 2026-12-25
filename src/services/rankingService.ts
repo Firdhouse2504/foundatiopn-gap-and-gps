@@ -1,3 +1,5 @@
+import { getFirebaseIdTokenHeader } from './firebase';
+
 export interface ClassRankInfo {
   studentId: string;
   grade: 'Class 3' | 'Class 4' | 'Class 5';
@@ -20,11 +22,13 @@ export interface ClassRankInfo {
 const CSRF_HEADER = { 'X-Requested-With': 'LearningGPS' };
 
 async function rankingFetch(url: string) {
+  const fbHeader = await getFirebaseIdTokenHeader();
   const response = await fetch(url, {
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...CSRF_HEADER,
+      ...fbHeader,
     },
   });
   const data = await response.json().catch(() => ({}));

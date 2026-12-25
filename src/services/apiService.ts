@@ -1,5 +1,6 @@
 import { Student } from '../types';
 import { activityQueueService } from './activityQueueService';
+import { getFirebaseIdTokenHeader } from './firebase';
 
 export interface TelemetryPayload {
   studentId?: string;
@@ -57,9 +58,10 @@ class ApiService {
   // Fetch backend data collection summary (Teacher ONLY — server returns 403 otherwise)
   public async getDataOverview(): Promise<any> {
     try {
+      const fbHeader = await getFirebaseIdTokenHeader();
       const res = await fetch(`${this.baseUrl}/data/overview`, {
         credentials: 'include',
-        headers: this.headers,
+        headers: { ...this.headers, ...fbHeader },
       });
       if (res.ok) {
         return await res.json();
@@ -73,9 +75,10 @@ class ApiService {
   // Fetch attempts feed (Teacher ONLY)
   public async getAttempts(limit = 50): Promise<any[]> {
     try {
+      const fbHeader = await getFirebaseIdTokenHeader();
       const res = await fetch(`${this.baseUrl}/data/attempts?limit=${limit}`, {
         credentials: 'include',
-        headers: this.headers,
+        headers: { ...this.headers, ...fbHeader },
       });
       if (res.ok) {
         const data = await res.json();
@@ -90,9 +93,10 @@ class ApiService {
   // Fetch events feed (Teacher ONLY)
   public async getEvents(limit = 50): Promise<any[]> {
     try {
+      const fbHeader = await getFirebaseIdTokenHeader();
       const res = await fetch(`${this.baseUrl}/data/events?limit=${limit}`, {
         credentials: 'include',
-        headers: this.headers,
+        headers: { ...this.headers, ...fbHeader },
       });
       if (res.ok) {
         const data = await res.json();

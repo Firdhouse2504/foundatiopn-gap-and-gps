@@ -1,3 +1,5 @@
+import { getFirebaseIdTokenHeader } from './firebase';
+
 export type AutoSaveStatus = 'SAVED' | 'SAVING' | 'OFFLINE_PENDING' | 'SYNC_ERROR';
 
 export interface SaveStatusSnapshot {
@@ -200,10 +202,11 @@ class ActivityQueueService {
     this.inFlightCount += 1;
     this.emit();
     try {
+      const fbHeader = await getFirebaseIdTokenHeader();
       const res = await fetch('/api/telemetry/event', {
         method: 'POST',
         credentials: 'include',
-        headers: CSRF_HEADER,
+        headers: { ...CSRF_HEADER, ...fbHeader },
         body: JSON.stringify(enriched),
       });
       if (res.ok) {
@@ -244,10 +247,11 @@ class ActivityQueueService {
     this.inFlightCount += 1;
     this.emit();
     try {
+      const fbHeader = await getFirebaseIdTokenHeader();
       const res = await fetch('/api/telemetry/attempt', {
         method: 'POST',
         credentials: 'include',
-        headers: CSRF_HEADER,
+        headers: { ...CSRF_HEADER, ...fbHeader },
         body: JSON.stringify(enriched),
       });
       if (res.ok) {
@@ -287,10 +291,11 @@ class ActivityQueueService {
     this.inFlightCount += 1;
     this.emit();
     try {
+      const fbHeader = await getFirebaseIdTokenHeader();
       const res = await fetch('/api/students/sync', {
         method: 'POST',
         credentials: 'include',
-        headers: CSRF_HEADER,
+        headers: { ...CSRF_HEADER, ...fbHeader },
         body: JSON.stringify(studentPayload),
       });
       if (res.ok) {
@@ -321,11 +326,12 @@ class ActivityQueueService {
       const syncItems = studentQueue.filter((i) => i.kind === 'STUDENT_SYNC');
       const doneIds = new Set<string>();
 
+      const fbHeader = await getFirebaseIdTokenHeader();
       if (batchItems.length > 0) {
         const res = await fetch('/api/telemetry/batch', {
           method: 'POST',
           credentials: 'include',
-          headers: CSRF_HEADER,
+          headers: { ...CSRF_HEADER, ...fbHeader },
           body: JSON.stringify({ items: batchItems }),
         });
         if (res.ok) {
@@ -344,7 +350,7 @@ class ActivityQueueService {
         const res = await fetch('/api/students/sync', {
           method: 'POST',
           credentials: 'include',
-          headers: CSRF_HEADER,
+          headers: { ...CSRF_HEADER, ...fbHeader },
           body: JSON.stringify(latestSync.payload),
         });
         if (res.ok) {
@@ -367,10 +373,11 @@ class ActivityQueueService {
   public async sendHeartbeat(): Promise<void> {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
+      const fbHeader = await getFirebaseIdTokenHeader();
       await fetch('/api/student/session/heartbeat', {
         method: 'POST',
         credentials: 'include',
-        headers: CSRF_HEADER,
+        headers: { ...CSRF_HEADER, ...fbHeader },
       });
     } catch {
       // Ignore offline heartbeat failure

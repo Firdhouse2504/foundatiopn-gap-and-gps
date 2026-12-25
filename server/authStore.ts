@@ -190,13 +190,30 @@ interface SignedSessionPayload {
   exp: number;
 }
 
+let warnedMissingSessionSecret = false;
+
+export function isSessionSecretConfigured(): boolean {
+  return String(process.env.SESSION_SECRET || '').trim().length >= 16;
+}
+
 function getSessionSigningSecret(): string {
   const configured = String(process.env.SESSION_SECRET || '').trim();
-  return configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+  if (configured.length >= 16) {
+    return configured;
+  }
+  if (!warnedMissingSessionSecret && (isServerlessRuntime || process.env.NODE_ENV === 'production')) {
+    warnedMissingSessionSecret = true;
+    console.error(
+      '[Auth] SESSION_SECRET is missing or shorter than 16 characters. ' +
+        'Signed session cookies cannot be verified across serverless function instances or cold starts. ' +
+        'Configure a stable random 32+ character SESSION_SECRET environment variable in your host settings.'
+    );
+  }
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 function hasPersistentSessionSecret(): boolean {
-  return String(process.env.SESSION_SECRET || '').trim().length >= 16;
+  return isSessionSecretConfigured();
 }
 
 function signSessionPayload(payload: SignedSessionPayload): string {

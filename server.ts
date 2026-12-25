@@ -256,17 +256,126 @@ interface AuthedRequest extends Request {
   authSessionId?: string;
 }
 
+function getFirebaseIdTokenFromReq(req: Request): string {
+  const headerVal = req.headers['x-firebase-id-token'];
+  if (typeof headerVal !== 'string') return '';
+  return headerVal.trim();
+}
+
+/**
+ * Authoritative lookup/recovery for a verified Firebase ID token.
+ * Checks local authStore first, then Firestore /users/{uid}, configured owner allowlist,
+ * and previously claimed teacher-issued invitations. Never trusts client-supplied roles
+ * and never auto-creates unknown accounts.
+ */
+async function resolveVerifiedFirebaseUser(
+  idToken: string,
+  verifiedToken: Awaited<ReturnType<typeof verifyFirebaseIdToken>>
+) {
+  let userRecord =
+    authStore.getUserByFirebaseUid(verifiedToken.uid) ||
+    authStore.getUserByEmail(verifiedToken.email);
+
+  // Recover permanent account record from Cloud Firestore when local store lacks it (e.g., cold serverless start)
+  if (!userRecord) {
+    const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
+    if (
+      firestoreProfile &&
+      normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
+    ) {
+      const restored = authStore.restoreFromFirestoreProfile(firestoreProfile);
+      userRecord = restored.user;
+    }
+  }
+
+  // Recover bootstrapped owner Teacher account (strictly verified email in configured admin allowlist)
+  if (!userRecord && verifiedToken.emailVerified && isConfiguredAdminEmail(verifiedToken.email)) {
+    const ownerRes = authStore.linkOrCreateFirebaseEmailUser({
+      firebaseUid: verifiedToken.uid,
+      name: verifiedToken.name || verifiedToken.email.split('@')[0] || 'Class Teacher',
+      email: verifiedToken.email,
+      emailVerified: true,
+      role: 'TEACHER',
+      status: 'ACTIVE',
+      approvedBy: 'INITIAL_BOOTSTRAP',
+    });
+    if (ownerRes.user) {
+      userRecord = authStore.getUserById(ownerRes.user.id);
+    }
+  }
+
+  // Recover account if a teacher-issued invitation was already claimed by this exact Firebase UID
+  if (!userRecord) {
+    const claimed = invitationStore.findByClaimedFirebaseUid(verifiedToken.uid);
+    if (claimed && claimed.status !== 'REVOKED' && claimed.status !== 'EXPIRED') {
+      const invRes = authStore.linkOrCreateFirebaseEmailUser({
+        firebaseUid: verifiedToken.uid,
+        name: verifiedToken.name || claimed.intendedName || verifiedToken.email.split('@')[0] || 'Learner',
+        email: verifiedToken.email,
+        emailVerified: true,
+        role: claimed.role,
+        status: 'ACTIVE',
+        grade: claimed.role === 'STUDENT' ? claimed.grade : undefined,
+        section: claimed.section,
+        assignedTeacherId: claimed.teacherId,
+        inviteId: claimed.id,
+        approvedBy: claimed.teacherName,
+      });
+      if (invRes.user) {
+        userRecord = authStore.getUserById(invRes.user.id);
+      }
+    }
+  }
+
+  return userRecord;
+}
+
+async function restoreSessionFromHeaderToken(req: Request, res: Response) {
+  const idToken = getFirebaseIdTokenFromReq(req);
+  if (!idToken) return null;
+  try {
+    const verifiedToken = await verifyFirebaseIdToken(idToken);
+    if (!verifiedToken.emailVerified) return null;
+    const userRecord = await resolveVerifiedFirebaseUser(idToken, verifiedToken);
+    if (!userRecord || userRecord.status !== 'ACTIVE') return null;
+
+    // Ensure local authStore keeps the verified Firebase UID linked for future lookups
+    const session = authStore.createSession(userRecord);
+    setSessionCookie(req, res, session.token);
+    return {
+      user: toSafeUser(userRecord),
+      session: { sessionId: session.sessionId },
+    };
+  } catch {
+    return null;
+  }
+}
+
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   if (!verifyCsrf(req)) {
     return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
   }
   const verified = verifySessionFromReq(req);
-  if (!verified) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  if (verified) {
+    req.authUser = verified.user;
+    req.authSessionId = verified.session.sessionId;
+    next();
+    return;
   }
-  req.authUser = verified.user;
-  req.authSessionId = verified.session.sessionId;
-  next();
+  // Cold-start / cross-instance serverless fallback: verify caller's live Firebase ID token if provided
+  void (async () => {
+    try {
+      const restored = await restoreSessionFromHeaderToken(req, res);
+      if (!restored) {
+        return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      }
+      req.authUser = restored.user;
+      req.authSessionId = restored.session.sessionId;
+      next();
+    } catch {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+  })();
 }
 
 function requireRole(...allowedRoles: AccountRole[]) {
@@ -718,6 +827,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       });
     }
 
+    const authMode: 'LOGIN' | 'REGISTER' =
+      String(req.body?.mode || '').toUpperCase() === 'LOGIN' ? 'LOGIN' : 'REGISTER';
+
     const requestedRoleRaw = String(req.body?.expectedRole || 'STUDENT').toUpperCase();
     const requestedRole: AccountRole =
       requestedRoleRaw === 'PARENT' || requestedRoleRaw === 'TEACHER'
@@ -752,29 +864,49 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
     }
 
-    // Check permanent Firestore profile if local store (e.g., cold serverless container) doesn't have this account yet
-    if (
-      !authStore.getUserByFirebaseUid(verifiedToken.uid) &&
-      !authStore.getUserByEmail(verifiedToken.email)
-    ) {
-      const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
-      if (
-        firestoreProfile &&
-        normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
-      ) {
-        authStore.restoreFromFirestoreProfile(firestoreProfile);
-      }
+    // Look up existing account strictly: Firebase UID first, then normalized email,
+    // then permanent Firestore /users/{uid}, configured owner allowlist, and claimed invites.
+    const existingAccount = await resolveVerifiedFirebaseUser(idToken, verifiedToken);
+
+    if (authMode === 'LOGIN' && !existingAccount) {
+      const friendlyRole =
+        requestedRole === 'TEACHER'
+          ? 'Class Teacher'
+          : requestedRole === 'PARENT'
+          ? 'Parent'
+          : 'Student';
+      return res.status(404).json({
+        needsProfileSetup: true,
+        error:
+          requestedRole === 'TEACHER'
+            ? 'No Foundation Gap Class Teacher account was found for this Google account. Please select the Register Teacher tab to create your account.'
+            : `No Foundation Gap ${friendlyRole} account was found for this Google account. Please select the Register ${friendlyRole} tab to create your account.`,
+      });
+    }
+
+    // If an existing account is found, enforce matching role before modifying or issuing a session
+    if (existingAccount && authMode === 'LOGIN' && existingAccount.role !== requestedRole) {
+      const friendlyActual =
+        existingAccount.role === 'TEACHER'
+          ? 'Class Teacher'
+          : existingAccount.role === 'PARENT'
+          ? 'Parent'
+          : 'Student';
+      return res.status(403).json({
+        error: `This Google account is registered as a ${friendlyActual}. Please switch to the ${friendlyActual} tab to sign in.`,
+        actualRole: existingAccount.role,
+      });
     }
 
     // Reuse existing account by Firebase UID or verified email to prevent duplicates
     const result = authStore.linkOrCreateGoogleUser({
       firebaseUid: verifiedToken.uid,
-      name: verifiedToken.name,
+      name: existingAccount?.name || verifiedToken.name,
       email: verifiedToken.email,
       photoURL: verifiedToken.photoURL,
-      role: requestedRole,
-      status: newAccountStatus,
-      grade: requestedRole === 'STUDENT' ? grade : undefined,
+      role: existingAccount ? existingAccount.role : requestedRole,
+      status: existingAccount ? existingAccount.status : newAccountStatus,
+      grade: (existingAccount ? existingAccount.role : requestedRole) === 'STUDENT' ? grade : undefined,
       language,
       approvedBy,
     });
@@ -1202,60 +1334,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         ? (expectedRoleRaw as AccountRole)
         : null;
 
-    let userRecord =
-      authStore.getUserByFirebaseUid(verifiedToken.uid) ||
-      authStore.getUserByEmail(verifiedToken.email);
-
-    // Recover permanent account record from Cloud Firestore when local store lacks it (e.g., cold serverless start)
-    if (!userRecord) {
-      const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
-      if (
-        firestoreProfile &&
-        normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
-      ) {
-        const restored = authStore.restoreFromFirestoreProfile(firestoreProfile);
-        userRecord = restored.user;
-      }
-    }
-
-    // Recover bootstrapped owner Teacher account (strictly verified email in configured admin allowlist)
-    if (!userRecord && verifiedToken.emailVerified && isConfiguredAdminEmail(verifiedToken.email)) {
-      const ownerRes = authStore.linkOrCreateFirebaseEmailUser({
-        firebaseUid: verifiedToken.uid,
-        name: verifiedToken.name || verifiedToken.email.split('@')[0] || 'Class Teacher',
-        email: verifiedToken.email,
-        emailVerified: true,
-        role: 'TEACHER',
-        status: 'ACTIVE',
-        approvedBy: 'INITIAL_BOOTSTRAP',
-      });
-      if (ownerRes.user) {
-        userRecord = authStore.getUserById(ownerRes.user.id);
-      }
-    }
-
-    // Recover account if a teacher-issued invitation was already claimed by this exact Firebase UID
-    if (!userRecord) {
-      const claimed = invitationStore.findByClaimedFirebaseUid(verifiedToken.uid);
-      if (claimed && claimed.status !== 'REVOKED' && claimed.status !== 'EXPIRED') {
-        const invRes = authStore.linkOrCreateFirebaseEmailUser({
-          firebaseUid: verifiedToken.uid,
-          name: verifiedToken.name || claimed.intendedName || verifiedToken.email.split('@')[0] || 'Learner',
-          email: verifiedToken.email,
-          emailVerified: true,
-          role: claimed.role,
-          status: 'ACTIVE',
-          grade: claimed.role === 'STUDENT' ? claimed.grade : undefined,
-          section: claimed.section,
-          assignedTeacherId: claimed.teacherId,
-          inviteId: claimed.id,
-          approvedBy: claimed.teacherName,
-        });
-        if (invRes.user) {
-          userRecord = authStore.getUserById(invRes.user.id);
-        }
-      }
-    }
+    let userRecord = await resolveVerifiedFirebaseUser(idToken, verifiedToken);
 
     if (!userRecord) {
       return res.status(404).json({
@@ -1390,19 +1469,84 @@ export async function createApp(options: CreateAppOptions = {}) {
     return res.json({ success: true, message: 'Logged out successfully.' });
   });
 
-  // Current authenticated session check (used on login and every page refresh)
-  app.get('/api/auth/me', (req: Request, res: Response) => {
-    const verified = verifySessionFromReq(req);
-    if (!verified) {
-      clearSessionCookie(req, res);
-      return res.status(401).json({ authenticated: false });
+  // Restore server session from a live verified Firebase ID token (survives serverless cold starts & refreshes)
+  app.post('/api/auth/firebase-restore-session', async (req: Request, res: Response) => {
+    if (!verifyCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin or missing security header.' });
     }
+    const idToken =
+      (typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '') ||
+      getFirebaseIdTokenFromReq(req);
+    if (!idToken) {
+      return res.status(400).json({ authenticated: false, error: 'Missing authentication token.' });
+    }
+
+    let verifiedToken;
+    try {
+      verifiedToken = await verifyFirebaseIdToken(idToken);
+    } catch (err: any) {
+      return res.status(401).json({
+        authenticated: false,
+        error: err?.message || 'Could not verify your session.',
+      });
+    }
+
+    if (!verifiedToken.emailVerified) {
+      return res.status(403).json({
+        authenticated: false,
+        emailVerificationRequired: true,
+        error: 'Please check your email to verify your account',
+      });
+    }
+
+    const userRecord = await resolveVerifiedFirebaseUser(idToken, verifiedToken);
+    if (!userRecord || userRecord.status !== 'ACTIVE') {
+      return res.status(401).json({
+        authenticated: false,
+        error: 'No active Foundation Gap account found for this session.',
+      });
+    }
+
+    for (const oldToken of getSessionTokensFromReq(req)) {
+      authStore.revokeSessionToken(oldToken);
+    }
+    const session = authStore.createSession(userRecord);
+    setSessionCookie(req, res, session.token);
+
+    const safeUser = toSafeUser(userRecord);
     return res.json({
       authenticated: true,
-      user: verified.user,
-      sessionId: verified.session.sessionId,
-      redirectTo: getDashboardRouteForRole(verified.user.role),
+      user: safeUser,
+      sessionId: session.sessionId,
+      redirectTo: getDashboardRouteForRole(safeUser.role),
     });
+  });
+
+  // Current authenticated session check (used on login and every page refresh)
+  app.get('/api/auth/me', async (req: Request, res: Response) => {
+    const verified = verifySessionFromReq(req);
+    if (verified) {
+      return res.json({
+        authenticated: true,
+        user: verified.user,
+        sessionId: verified.session.sessionId,
+        redirectTo: getDashboardRouteForRole(verified.user.role),
+      });
+    }
+
+    // Attempt seamless cold-start restoration via verified X-Firebase-Id-Token before clearing cookie
+    const restored = await restoreSessionFromHeaderToken(req, res);
+    if (restored) {
+      return res.json({
+        authenticated: true,
+        user: restored.user,
+        sessionId: restored.session.sessionId,
+        redirectTo: getDashboardRouteForRole(restored.user.role),
+      });
+    }
+
+    clearSessionCookie(req, res);
+    return res.status(401).json({ authenticated: false });
   });
 
   // Update own non-privileged profile fields only (role & status are NEVER modifiable here)
@@ -3277,13 +3421,14 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Read-only assigned teacher info for the authenticated Student (no private teacher PII)
   app.get('/api/student/my-teacher', requireRole('STUDENT'), (req: AuthedRequest, res: Response) => {
-    const student = authStore.getUserById(req.authUser!.id);
-    if (!student) return res.status(404).json({ error: 'Student account not found.' });
+    const student = authStore.getUserById(req.authUser!.id) || req.authUser!;
     const teacher = authStore.getTeacherForStudent(student.id);
+    const teacherName = teacher?.name || student.assignedTeacherName || null;
+    const teacherUid = teacher?.firebaseUid || student.assignedTeacherUid || null;
     return res.json({
-      assigned: Boolean(teacher),
-      teacherName: teacher?.name || student.assignedTeacherName || null,
-      teacherUid: teacher?.firebaseUid || student.assignedTeacherUid || null,
+      assigned: Boolean(teacher || teacherName || student.assignedTeacherId),
+      teacherName,
+      teacherUid,
       grade: student.grade || 'Class 5',
       section: student.section || null,
     });

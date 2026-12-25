@@ -4,7 +4,7 @@ import { storageService } from './services/storageService';
 import { firestoreService } from './services/firestoreService';
 import { activityQueueService } from './services/activityQueueService';
 import { soundService } from './services/soundService';
-import { signOutFirebase, getFirebaseUser } from './services/firebase';
+import { signOutFirebase, getFirebaseUser, waitForFirebaseAuth } from './services/firebase';
 import {
   authService,
   AuthUser,
@@ -156,18 +156,26 @@ export default function App() {
       const requestedRole = pathToRole(cleanPath);
 
       if (user) {
-        const allowedPath = ROLE_DASHBOARD_PATH[user.role];
-        if (requestedRole && requestedRole !== user.role) {
+        const normalizedRole = String(user.role || '').toUpperCase() as AccountRole;
+        const allowedPath = ROLE_DASHBOARD_PATH[normalizedRole];
+        if (!allowedPath) {
+          setAccessDeniedNotice(null);
+          navigate('/login', { replace: true });
+          return;
+        }
+        if (requestedRole && requestedRole !== normalizedRole) {
           setAccessDeniedNotice(
-            `Access denied: Your ${ROLE_DISPLAY_LABEL[user.role]} account cannot open the ${ROLE_DISPLAY_LABEL[requestedRole]} dashboard. Redirected to your ${ROLE_DISPLAY_LABEL[user.role]} dashboard.`
+            `Access denied: Your ${ROLE_DISPLAY_LABEL[normalizedRole]} account cannot open the ${ROLE_DISPLAY_LABEL[requestedRole]} dashboard. Redirected to your ${ROLE_DISPLAY_LABEL[normalizedRole]} dashboard.`
           );
           navigate(allowedPath, { replace: true });
           return;
         }
         if (cleanPath !== allowedPath) {
+          setAccessDeniedNotice(null);
           navigate(allowedPath, { replace: true });
           return;
         }
+        setAccessDeniedNotice(null);
         setCurrentPath(cleanPath);
         return;
       }
@@ -196,25 +204,53 @@ export default function App() {
     [navigate]
   );
 
-  // Verify session on mount against server (never trust client-side role storage)
+  // Verify session on mount against server, with Firebase Auth fallback so refresh survives serverless cold starts
   useEffect(() => {
     let active = true;
     const verify = async () => {
       try {
-        const session = await authService.getCurrentSession();
+        let session = await authService.getCurrentSession();
         if (!active) return;
-        if (session.authenticated && session.user) {
-          setAuthUser(session.user);
-          if (session.user.role === 'STUDENT') {
-            setStudent((prev) => bindStudentToAuthUser(prev, session.user!));
+
+        // If a fresh login completed while /api/auth/me was in flight, never overwrite it
+        if (authUserRef.current) {
+          return;
+        }
+
+        // If the session cookie is missing or unverifiable (e.g., cold Netlify instance),
+        // wait for Firebase Auth IndexedDB hydration and restore the server session transparently
+        if (!session.authenticated || !session.user) {
+          const fbUser = await waitForFirebaseAuth(3000);
+          if (!active || authUserRef.current) return;
+          if (fbUser && fbUser.emailVerified) {
+            try {
+              const idToken = await fbUser.getIdToken();
+              if (idToken && active && !authUserRef.current) {
+                session = await authService.restoreSessionFromFirebase(idToken);
+              }
+            } catch {
+              // Fall through cleanly to unauthenticated state
+            }
           }
-          enforceRoute(session.user, window.location.pathname, window.location.search);
+        }
+
+        if (!active || authUserRef.current) return;
+
+        if (session.authenticated && session.user) {
+          const restoredRole = String(session.user.role || '').toUpperCase() as AccountRole;
+          const normalizedUser: AuthUser = { ...session.user, role: restoredRole };
+          setAuthUser(normalizedUser);
+          setAccessDeniedNotice(null);
+          if (normalizedUser.role === 'STUDENT') {
+            setStudent((prev) => bindStudentToAuthUser(prev, normalizedUser));
+          }
+          enforceRoute(normalizedUser, window.location.pathname, window.location.search);
         } else {
           setAuthUser(null);
           enforceRoute(null, window.location.pathname, window.location.search);
         }
       } catch {
-        if (!active) return;
+        if (!active || authUserRef.current) return;
         setAuthUser(null);
         enforceRoute(null, window.location.pathname, window.location.search);
       } finally {
@@ -387,18 +423,21 @@ export default function App() {
 
   // Auth success handler (from Sign In, Register, or First-Time Teacher Bootstrap)
   const handleAuthSuccess = (user: AuthUser) => {
-    setAuthUser(user);
+    const normalizedRole = String(user.role || '').toUpperCase() as AccountRole;
+    const normalizedUser: AuthUser = { ...user, role: normalizedRole };
+    authUserRef.current = normalizedUser;
+    setAuthUser(normalizedUser);
     setAccessDeniedNotice(null);
     setStudentFlowView('MAIN');
     setCurrentTab('HOME');
 
-    if (user.role === 'STUDENT') {
-      const bound = bindStudentToAuthUser(student, user);
+    if (normalizedUser.role === 'STUDENT') {
+      const bound = bindStudentToAuthUser(student, normalizedUser);
       setStudent(bound);
       storageService.saveStudent(bound);
     }
 
-    navigate(ROLE_DASHBOARD_PATH[user.role], { replace: true });
+    navigate(ROLE_DASHBOARD_PATH[normalizedUser.role], { replace: true });
   };
 
   const handleLogout = async () => {

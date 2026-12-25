@@ -1,4 +1,5 @@
 import { getClientDeviceInfo } from './deviceInfo';
+import { getFirebaseIdTokenHeader } from './firebase';
 
 export type AccountRole = 'STUDENT' | 'PARENT' | 'TEACHER';
 export type AccountStatus = 'ACTIVE' | 'PENDING' | 'REJECTED';
@@ -165,12 +166,14 @@ export const ROLE_DISPLAY_LABEL: Record<AccountRole, string> = {
 const CSRF_HEADER = { 'X-Requested-With': 'LearningGPS' };
 
 async function authFetch(url: string, init?: RequestInit) {
+  const fbHeader = await getFirebaseIdTokenHeader();
   const response = await fetch(url, {
     ...init,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...CSRF_HEADER,
+      ...fbHeader,
       ...(init?.headers || {}),
     },
   });
@@ -191,6 +194,22 @@ class AuthService {
 
   public async getCurrentSession(): Promise<{ authenticated: boolean; user: AuthUser | null }> {
     const res = await authFetch('/api/auth/me');
+    if (res.ok && res.data?.authenticated && res.data?.user) {
+      return { authenticated: true, user: res.data.user as AuthUser };
+    }
+    return { authenticated: false, user: null };
+  }
+
+  public async restoreSessionFromFirebase(
+    idToken: string
+  ): Promise<{ authenticated: boolean; user: AuthUser | null }> {
+    const res = await authFetch('/api/auth/firebase-restore-session', {
+      method: 'POST',
+      headers: {
+        'X-Firebase-Id-Token': idToken,
+      },
+      body: JSON.stringify({ idToken }),
+    });
     if (res.ok && res.data?.authenticated && res.data?.user) {
       return { authenticated: true, user: res.data.user as AuthUser };
     }
@@ -229,6 +248,7 @@ class AuthService {
   public async loginWithGoogle(params: {
     idToken: string;
     expectedRole: AccountRole;
+    mode?: 'LOGIN' | 'REGISTER';
     grade?: 'Class 3' | 'Class 4' | 'Class 5';
     language?: 'English' | 'Hindi';
     inviteCode?: string;
@@ -251,7 +271,11 @@ class AuthService {
       }),
     });
     if (!res.ok) {
-      throw new Error(res.data?.error || 'Google sign-in failed. Please try again.');
+      const err: any = new Error(res.data?.error || 'Google sign-in failed. Please try again.');
+      err.status = res.status;
+      err.needsProfileSetup = Boolean(res.data?.needsProfileSetup);
+      err.actualRole = res.data?.actualRole;
+      throw err;
     }
     return {
       pendingApproval: Boolean(res.data?.pendingApproval),
@@ -689,12 +713,14 @@ class AuthService {
     spreadsheetUrl?: string;
     message: string;
   }> {
+    const fbHeader = await getFirebaseIdTokenHeader();
     const response = await fetch('/api/teacher/students/export/google-sheet', {
       method: 'POST',
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...CSRF_HEADER,
+        ...fbHeader,
         Authorization: `Bearer ${accessToken}`,
       },
     });

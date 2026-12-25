@@ -5,6 +5,7 @@ import {
   clearTeacherSheetsToken,
 } from '../services/teacherGoogleSheetsAuth';
 import { soundService } from '../services/soundService';
+import { getFirebaseIdTokenHeader } from '../services/firebase';
 
 interface StudentLoginRecord {
   id: string;
@@ -39,12 +40,14 @@ interface LoginSheetConfig {
 const CSRF_HEADER = { 'X-Requested-With': 'LearningGPS' };
 
 async function teacherFetch(url: string, init?: RequestInit) {
+  const fbHeader = await getFirebaseIdTokenHeader();
   const res = await fetch(url, {
     ...init,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...CSRF_HEADER,
+      ...fbHeader,
       ...(init?.headers || {}),
     },
   });

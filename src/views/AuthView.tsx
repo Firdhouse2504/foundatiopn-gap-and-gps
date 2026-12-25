@@ -237,11 +237,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
       const res = await authService.loginWithGoogle({
         idToken,
         expectedRole: selectedRole,
+        mode: mode === 'REGISTER' ? 'REGISTER' : 'LOGIN',
         grade: selectedRole === 'STUDENT' ? grade : undefined,
         language,
-        inviteCode: inviteCode.trim() || undefined,
-        studentEmail: selectedRole === 'PARENT' ? studentEmail.trim() || undefined : undefined,
-        childIdentifier: selectedRole === 'PARENT' ? studentEmail.trim() || undefined : undefined,
+        inviteCode: mode === 'REGISTER' ? inviteCode.trim() || undefined : undefined,
+        studentEmail:
+          mode === 'REGISTER' && selectedRole === 'PARENT' ? studentEmail.trim() || undefined : undefined,
+        childIdentifier:
+          mode === 'REGISTER' && selectedRole === 'PARENT' ? studentEmail.trim() || undefined : undefined,
       });
 
       if (res.user) {
@@ -290,6 +293,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setErrorMsg('Pop-up was blocked by your browser. Please allow pop-ups for this site and try again.');
       } else if (code === 'auth/unauthorized-domain') {
         setErrorMsg('This domain is not yet authorized in Firebase Authentication. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
+      } else if (err?.needsProfileSetup) {
+        // Stay on Sign In mode and show a clear message instead of switching to Register
+        setErrorMsg(
+          err?.message ||
+            (selectedRole === 'TEACHER'
+              ? 'No Foundation Gap Class Teacher account was found for this Google account. Please select the Register Teacher tab to create your account.'
+              : `No Foundation Gap ${ROLE_DISPLAY_LABEL[selectedRole]} account was found for this Google account. Please switch to Register to create your account.`)
+        );
       } else {
         setErrorMsg(err?.message || 'Google Sign-In failed. Please try again.');
       }
@@ -388,15 +399,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
           }
           const code = fbErr?.code || '';
           if (fbErr?.needsProfileSetup) {
-            soundService.playTapSound();
-            setMode('REGISTER');
-            setEmail(identifier);
-            setInfoMsg(
-              selectedRole === 'TEACHER'
-                ? 'Your email sign-in worked! Please finish creating your Class Teacher profile below.'
-                : 'Your email sign-in worked! Please enter your name and teacher-provided class code below to finish setup.'
+            // Stay on Sign In mode and show a clear message instead of auto-opening Register Teacher
+            soundService.playTryAgainSound();
+            setErrorMsg(
+              fbErr?.message ||
+                (selectedRole === 'TEACHER'
+                  ? 'No Foundation Gap Class Teacher account was found for this email. Please select the Register Teacher tab to create your account.'
+                  : 'No Foundation Gap account was found for this email. Please switch to Register and enter your teacher-provided class code.')
             );
-            setErrorMsg(null);
+            setInfoMsg(null);
             return;
           }
           if (
