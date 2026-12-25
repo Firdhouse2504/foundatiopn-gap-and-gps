@@ -689,7 +689,7 @@ class AuthStore {
    * when a cold serverless container lacks the local JSON mirror.
    * Never creates duplicates, overwrites passwords, or changes an existing user's role.
    */
-  public restoreFromFirestoreProfile(profile: FirestoreUserProfile): {
+  public restoreFromFirestoreProfile(profile: FirestoreUserProfile & { isAdmin?: boolean }): {
     user: StoredUser;
     restored: boolean;
   } {
@@ -710,6 +710,10 @@ class AuthStore {
       }
       if (profile.emailVerified && !existing.emailVerified) {
         existing.emailVerified = true;
+        dirty = true;
+      }
+      if (profile.isAdmin === true && existing.role === 'TEACHER' && !existing.isAdmin) {
+        existing.isAdmin = true;
         dirty = true;
       }
       if (!existing.assignedTeacherUid && profile.assignedTeacherUid) {
@@ -748,6 +752,7 @@ class AuthStore {
       salt: '',
       role: profile.role,
       status: profile.accountStatus,
+      isAdmin: profile.role === 'TEACHER' && profile.isAdmin === true ? true : undefined,
       grade: profile.role === 'STUDENT' ? 'Class 5' : undefined,
       section: sanitizeSection(profile.section),
       language: 'English',

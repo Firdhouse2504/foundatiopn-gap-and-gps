@@ -685,25 +685,32 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <span>{errorMsg}</span>
               </div>
               {needsProfileAction && mode === 'LOGIN' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playTapSound();
-                    setMode('REGISTER');
-                    setNeedsProfileAction(false);
-                    setErrorMsg(null);
-                    setInfoMsg(
-                      selectedRole === 'TEACHER'
-                        ? 'Enter your full name and your existing password below to save your Class Teacher profile permanently.'
-                        : 'Enter your full name, password, and teacher-provided class code below to finish setting up your profile.'
-                    );
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black cursor-pointer transition-colors"
-                >
-                  {selectedRole === 'TEACHER'
-                    ? 'Save Class Teacher Profile'
-                    : `Finish ${ROLE_DISPLAY_LABEL[selectedRole]} Registration`}
-                </button>
+                <div className="space-y-2 pt-1 border-t border-red-200/70">
+                  <p className="text-[11px] font-medium text-red-800/90 leading-relaxed">
+                    {selectedRole === 'TEACHER'
+                      ? 'Before saving, Foundation Gap searches all existing profiles by your verified Firebase UID and normalized email (local store, Cloud Firestore /users and /teachers). If an existing Class Teacher profile is found, it restores and links that account without creating a duplicate or overwriting your data. If no profile exists anywhere, continuing creates a new Class Teacher account.'
+                      : 'Before saving, Foundation Gap checks existing profiles by your verified Firebase UID and normalized email. If found, it restores your existing account without creating a duplicate.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playTapSound();
+                      setMode('REGISTER');
+                      setNeedsProfileAction(false);
+                      setErrorMsg(null);
+                      setInfoMsg(
+                        selectedRole === 'TEACHER'
+                          ? 'Enter your full name and existing password below. If an existing Teacher profile matches your verified UID or email, we restore it without overwriting; otherwise, this creates a new Class Teacher account saved to Cloud Firestore.'
+                          : 'Enter your full name, password, and teacher-provided class code below to finish setting up your profile.'
+                      );
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black cursor-pointer transition-colors"
+                  >
+                    {selectedRole === 'TEACHER'
+                      ? 'Save Class Teacher Profile'
+                      : `Finish ${ROLE_DISPLAY_LABEL[selectedRole]} Registration`}
+                  </button>
+                </div>
               )}
             </div>
           )}

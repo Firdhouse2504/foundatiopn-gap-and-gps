@@ -151,6 +151,58 @@ export async function fetchFirestoreUserProfile(
   }
 }
 
+export interface FirestoreTeacherAllowlistProfile {
+  uid: string;
+  displayName?: string;
+  isAdmin: boolean;
+  createdAt?: string;
+}
+
+/**
+ * Reads `/teachers/{uid}` from Cloud Firestore using the caller's own verified Firebase ID token.
+ * Allowed by firestore.rules for the owning UID (`isOwner(teacherUid)`), zero Admin SDK required.
+ */
+export async function fetchFirestoreTeacherAllowlistDoc(
+  idToken: string,
+  uid: string
+): Promise<FirestoreTeacherAllowlistProfile | null> {
+  if (!idToken || !uid || !VALID_ID_REGEX.test(uid)) return null;
+  const { projectId, databaseId } = getFirebaseConfig();
+  if (!projectId) return null;
+
+  const url =
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    `/databases/${encodeURIComponent(databaseId)}/documents/teachers/${encodeURIComponent(uid)}`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const fields = data?.fields;
+    if (!fields || typeof fields !== 'object') return null;
+    const docUid = getStringField(fields, 'uid') || uid;
+    if (docUid !== uid || !VALID_ID_REGEX.test(docUid)) return null;
+    return {
+      uid: docUid,
+      displayName: getStringField(fields, 'displayName'),
+      isAdmin: getBooleanField(fields, 'isAdmin') === true,
+      createdAt: getTimestampField(fields, 'createdAt'),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 /**
  * Creates or updates `/users/{uid}` in Cloud Firestore strictly as the authenticated user
  * using their own verified Firebase ID token (enforced by firestore.rules).

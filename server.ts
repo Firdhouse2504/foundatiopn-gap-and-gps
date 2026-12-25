@@ -28,6 +28,7 @@ import {
 import { verifyFirebaseIdToken } from './server/firebaseTokenVerifier';
 import {
   fetchFirestoreUserProfile,
+  fetchFirestoreTeacherAllowlistDoc,
   upsertFirestoreUserProfile,
 } from './server/firestoreUserClient';
 import { cheersStore, PREDEFINED_CHEERS } from './server/cheersStore';
@@ -276,7 +277,7 @@ async function resolveVerifiedFirebaseUser(
     authStore.getUserByFirebaseUid(verifiedToken.uid) ||
     authStore.getUserByEmail(verifiedToken.email);
 
-  // Recover permanent account record from Cloud Firestore when local store lacks it (e.g., cold serverless start)
+  // Recover permanent account record from Cloud Firestore /users/{uid} when local store lacks it
   if (!userRecord) {
     const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
     if (
@@ -284,6 +285,26 @@ async function resolveVerifiedFirebaseUser(
       normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
     ) {
       const restored = authStore.restoreFromFirestoreProfile(firestoreProfile);
+      userRecord = restored.user;
+    }
+  }
+
+  // Recover authorized teacher from Cloud Firestore /teachers/{uid} allowlist when /users/{uid} is absent
+  if (!userRecord && verifiedToken.emailVerified) {
+    const teacherDoc = await fetchFirestoreTeacherAllowlistDoc(idToken, verifiedToken.uid);
+    if (teacherDoc) {
+      const restored = authStore.restoreFromFirestoreProfile({
+        uid: verifiedToken.uid,
+        name: teacherDoc.displayName || verifiedToken.name || verifiedToken.email.split('@')[0] || 'Class Teacher',
+        email: verifiedToken.email,
+        role: 'TEACHER',
+        accountStatus: 'ACTIVE',
+        authProvider: 'password',
+        emailVerified: true,
+        registrationStatus: 'ACTIVE',
+        isAdmin: teacherDoc.isAdmin,
+        createdAt: teacherDoc.createdAt,
+      });
       userRecord = restored.user;
     }
   }
@@ -1175,34 +1196,37 @@ export async function createApp(options: CreateAppOptions = {}) {
       approvedBy = 'SELF_REGISTERED';
     }
 
-    // Check permanent Firestore profile first so cold serverless containers never create duplicates
-    if (
-      !authStore.getUserByFirebaseUid(verifiedToken.uid) &&
-      !authStore.getUserByEmail(verifiedToken.email)
-    ) {
-      const firestoreProfile = await fetchFirestoreUserProfile(idToken, verifiedToken.uid);
-      if (
-        firestoreProfile &&
-        normalizeEmail(firestoreProfile.email) === normalizeEmail(verifiedToken.email)
-      ) {
-        authStore.restoreFromFirestoreProfile(firestoreProfile);
-      }
+    // Search ALL existing profiles first (authStore UID -> normalized email -> Firestore /users/{uid}
+    // -> Firestore /teachers/{uid} -> configured owner allowlist -> claimed invitations).
+    const existingAccount = await resolveVerifiedFirebaseUser(idToken, verifiedToken);
+
+    if (existingAccount && existingAccount.role !== requestedRole) {
+      const friendlyExisting =
+        existingAccount.role === 'TEACHER'
+          ? 'Class Teacher'
+          : existingAccount.role === 'PARENT'
+          ? 'Parent'
+          : 'Student';
+      return res.status(409).json({
+        error: `An existing Foundation Gap ${friendlyExisting} account already exists for this email. Your existing profile was preserved and no duplicate account was created. Please sign in through the ${friendlyExisting} tab.`,
+        actualRole: existingAccount.role,
+      });
     }
 
     const result = authStore.linkOrCreateFirebaseEmailUser({
       firebaseUid: verifiedToken.uid,
-      username: typeof req.body?.username === 'string' ? req.body.username : undefined,
-      name: fullName,
+      username: existingAccount ? undefined : typeof req.body?.username === 'string' ? req.body.username : undefined,
+      name: existingAccount ? existingAccount.name : fullName,
       email: verifiedToken.email,
       emailVerified: verifiedToken.emailVerified,
-      role: requestedRole,
-      status: newAccountStatus,
-      grade: requestedRole === 'STUDENT' ? grade : undefined,
-      section,
-      language,
-      assignedTeacherId,
-      inviteId: matchedClassCode?.id,
-      approvedBy,
+      role: existingAccount ? existingAccount.role : requestedRole,
+      status: existingAccount ? existingAccount.status : newAccountStatus,
+      grade: (existingAccount ? existingAccount.role : requestedRole) === 'STUDENT' ? grade : undefined,
+      section: existingAccount ? existingAccount.section : section,
+      language: existingAccount ? existingAccount.language : language,
+      assignedTeacherId: existingAccount ? existingAccount.assignedTeacherId : assignedTeacherId,
+      inviteId: existingAccount ? existingAccount.inviteId : matchedClassCode?.id,
+      approvedBy: existingAccount ? existingAccount.approvedBy : approvedBy,
     });
 
     if (result.error || !result.user) {
@@ -1225,8 +1249,9 @@ export async function createApp(options: CreateAppOptions = {}) {
         uid: verifiedToken.uid,
         name: userRecord.name,
         email: verifiedToken.email,
+        photoURL: userRecord.photoURL,
         role: userRecord.role,
-        authProvider: 'password',
+        authProvider: userRecord.authProvider || 'password',
         emailVerified: true,
       });
       firestoreSynced = fsSync.saved;
@@ -1301,6 +1326,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       success: true,
       accountSaved: true,
       firestoreSynced,
+      isNewAccount: Boolean(result.isNew && !existingAccount),
+      restoredExisting: Boolean(existingAccount),
       user: safeUser,
       sessionId: session.sessionId,
       redirectTo: getDashboardRouteForRole(freshUser.role),

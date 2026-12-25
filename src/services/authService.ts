@@ -558,6 +558,8 @@ class AuthService {
   }): Promise<{
     emailVerificationRequired: boolean;
     pendingApproval: boolean;
+    isNewAccount?: boolean;
+    restoredExisting?: boolean;
     message?: string;
     user?: AuthUser;
     redirectTo?: string;
@@ -572,6 +574,8 @@ class AuthService {
     return {
       emailVerificationRequired: Boolean(res.data?.emailVerificationRequired),
       pendingApproval: Boolean(res.data?.pendingApproval),
+      isNewAccount: Boolean(res.data?.isNewAccount),
+      restoredExisting: Boolean(res.data?.restoredExisting),
       message: res.data?.message,
       user: res.data?.user as AuthUser | undefined,
       redirectTo: res.data?.redirectTo,
