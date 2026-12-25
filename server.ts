@@ -1218,7 +1218,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       });
     }
 
-    // Best-effort permanent Firestore write using the caller's own verified ID token (enforced by firestore.rules)
+    // Permanent Firestore write using the caller's own verified ID token (enforced by firestore.rules)
     let firestoreSynced = false;
     if (verifiedToken.emailVerified) {
       const fsSync = await upsertFirestoreUserProfile(idToken, {
@@ -1230,6 +1230,11 @@ export async function createApp(options: CreateAppOptions = {}) {
         emailVerified: true,
       });
       firestoreSynced = fsSync.saved;
+      if (!fsSync.saved) {
+        console.error(
+          `[Auth] Could not sync /users/${verifiedToken.uid} to Firestore (${fsSync.status || 'network'}): ${fsSync.reason || 'unknown'}`
+        );
+      }
     }
 
     // Create initial StudentStateRecord for new students
@@ -1337,10 +1342,18 @@ export async function createApp(options: CreateAppOptions = {}) {
     let userRecord = await resolveVerifiedFirebaseUser(idToken, verifiedToken);
 
     if (!userRecord) {
+      const friendlyRole =
+        expectedRole === 'TEACHER'
+          ? 'Class Teacher'
+          : expectedRole === 'PARENT'
+          ? 'Parent'
+          : 'Student';
       return res.status(404).json({
         needsProfileSetup: true,
         error:
-          'No Foundation Gap account found for this email. Complete your registration below (Students and Parents need their teacher’s class code; Teachers do not).',
+          expectedRole === 'TEACHER'
+            ? 'No saved Class Teacher profile was found for this email. Click "Save Class Teacher Profile" below to link your verified email to your Teacher Dashboard (no invitation code needed).'
+            : `No Foundation Gap ${friendlyRole} profile was found for this email. Please select Register ${friendlyRole} and enter your teacher’s class code to finish setup.`,
       });
     }
 

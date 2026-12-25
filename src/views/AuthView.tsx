@@ -111,6 +111,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [needsProfileAction, setNeedsProfileAction] = useState<boolean>(false);
 
   useEffect(() => {
     setMode(initialMode);
@@ -129,6 +130,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const resetMessagesAndInvite = (nextRole?: AccountRole) => {
     setErrorMsg(null);
     setInfoMsg(null);
+    setNeedsProfileAction(false);
     setVerificationPendingEmail(null);
     if (nextRole && nextRole !== selectedRole) {
       setValidatedInvite(null);
@@ -294,14 +296,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
       } else if (code === 'auth/unauthorized-domain') {
         setErrorMsg('This domain is not yet authorized in Firebase Authentication. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
       } else if (err?.needsProfileSetup) {
-        // Stay on Sign In mode and show a clear message instead of switching to Register
+        // Stay on Sign In mode and show a clear message with an explicit button instead of auto-switching
+        setNeedsProfileAction(true);
         setErrorMsg(
           err?.message ||
             (selectedRole === 'TEACHER'
-              ? 'No Foundation Gap Class Teacher account was found for this Google account. Please select the Register Teacher tab to create your account.'
+              ? 'No saved Class Teacher profile was found for this Google account. Click "Save Class Teacher Profile" to finish saving it permanently.'
               : `No Foundation Gap ${ROLE_DISPLAY_LABEL[selectedRole]} account was found for this Google account. Please switch to Register to create your account.`)
         );
       } else {
+        setNeedsProfileAction(false);
         setErrorMsg(err?.message || 'Google Sign-In failed. Please try again.');
       }
     } finally {
@@ -313,6 +317,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    setNeedsProfileAction(false);
     setIsSubmitting(true);
 
     try {
@@ -399,13 +404,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
           }
           const code = fbErr?.code || '';
           if (fbErr?.needsProfileSetup) {
-            // Stay on Sign In mode and show a clear message instead of auto-opening Register Teacher
+            // Stay on Sign In mode and offer an explicit action button instead of auto-opening Register Teacher
             soundService.playTryAgainSound();
+            setNeedsProfileAction(true);
             setErrorMsg(
               fbErr?.message ||
                 (selectedRole === 'TEACHER'
-                  ? 'No Foundation Gap Class Teacher account was found for this email. Please select the Register Teacher tab to create your account.'
-                  : 'No Foundation Gap account was found for this email. Please switch to Register and enter your teacher-provided class code.')
+                  ? 'No saved Class Teacher profile was found for this email. Click "Save Class Teacher Profile" below to link your verified email to your Teacher Dashboard.'
+                  : 'No Foundation Gap account was found for this email. Click below to finish setup with your teacher-provided class code.')
             );
             setInfoMsg(null);
             return;
@@ -673,9 +679,32 @@ export const AuthView: React.FC<AuthViewProps> = ({
           )}
 
           {errorMsg && (
-            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-semibold flex items-start gap-2">
-              <span className="material-symbols-outlined text-lg shrink-0">error</span>
-              <span>{errorMsg}</span>
+            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-semibold space-y-2.5">
+              <div className="flex items-start gap-2">
+                <span className="material-symbols-outlined text-lg shrink-0">error</span>
+                <span>{errorMsg}</span>
+              </div>
+              {needsProfileAction && mode === 'LOGIN' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.playTapSound();
+                    setMode('REGISTER');
+                    setNeedsProfileAction(false);
+                    setErrorMsg(null);
+                    setInfoMsg(
+                      selectedRole === 'TEACHER'
+                        ? 'Enter your full name and your existing password below to save your Class Teacher profile permanently.'
+                        : 'Enter your full name, password, and teacher-provided class code below to finish setting up your profile.'
+                    );
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black cursor-pointer transition-colors"
+                >
+                  {selectedRole === 'TEACHER'
+                    ? 'Save Class Teacher Profile'
+                    : `Finish ${ROLE_DISPLAY_LABEL[selectedRole]} Registration`}
+                </button>
+              )}
             </div>
           )}
 
