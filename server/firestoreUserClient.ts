@@ -258,12 +258,15 @@ export async function upsertFirestoreUserProfile(
           : undefined;
       const updateFields: Record<string, any> = {
         name: { stringValue: safeName },
-        photoURL: { stringValue: safePhoto },
         authProvider: { stringValue: profile.authProvider },
         loginStatus: { stringValue: 'Online' },
         emailVerified: { booleanValue: Boolean(profile.emailVerified) },
       };
-      const fieldPaths = ['name', 'photoURL', 'authProvider', 'loginStatus', 'emailVerified'];
+      const fieldPaths = ['name', 'authProvider', 'loginStatus', 'emailVerified'];
+      if (safePhoto) {
+        updateFields.photoURL = { stringValue: safePhoto };
+        fieldPaths.push('photoURL');
+      }
       if (safePhone !== undefined) {
         updateFields.phone = { stringValue: safePhone };
         fieldPaths.push('phone');
@@ -291,24 +294,32 @@ export async function upsertFirestoreUserProfile(
           : profile.accountStatus === 'ACTIVE'
           ? 'ACTIVE'
           : 'PENDING';
+      const safePhoneCreate =
+        typeof profile.phone === 'string'
+          ? profile.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
+          : '';
+      const createFields: Record<string, any> = {
+        uid: { stringValue: profile.uid },
+        name: { stringValue: safeName },
+        email: { stringValue: safeEmail },
+        photoURL: { stringValue: safePhoto },
+        role: { stringValue: profile.role },
+        authProvider: { stringValue: profile.authProvider },
+        loginStatus: { stringValue: 'Online' },
+        accountStatus: { stringValue: createStatus },
+        emailVerified: { booleanValue: Boolean(profile.emailVerified) },
+        registrationStatus: {
+          stringValue: profile.emailVerified ? 'ACTIVE' : 'PENDING_VERIFICATION',
+        },
+      };
+      if (safePhoneCreate) {
+        createFields.phone = { stringValue: safePhoneCreate };
+      }
       writes = [
         {
           update: {
             name: docPath,
-            fields: {
-              uid: { stringValue: profile.uid },
-              name: { stringValue: safeName },
-              email: { stringValue: safeEmail },
-              photoURL: { stringValue: safePhoto },
-              role: { stringValue: profile.role },
-              authProvider: { stringValue: profile.authProvider },
-              loginStatus: { stringValue: 'Online' },
-              accountStatus: { stringValue: createStatus },
-              emailVerified: { booleanValue: Boolean(profile.emailVerified) },
-              registrationStatus: {
-                stringValue: profile.emailVerified ? 'ACTIVE' : 'PENDING_VERIFICATION',
-              },
-            },
+            fields: createFields,
           },
           currentDocument: { exists: false },
           updateTransforms: [

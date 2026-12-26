@@ -4,7 +4,7 @@ import { soundService } from '../services/soundService';
 import { FirestoreSyncCard } from '../components/FirestoreSyncCard';
 import { puzzleStreakService } from '../services/puzzleStreakService';
 import { AuthUser } from '../services/authService';
-import { AccountProfileView } from '../components/AccountProfileView';
+import { StudentProfileView } from '../components/profiles/StudentProfileView';
 
 interface ProfileViewProps {
   student: Student;
@@ -58,9 +58,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   return (
     <div className="flex-1 w-full max-w-3xl mx-auto px-4 md:px-8 py-6 pb-28 flex flex-col gap-5">
-      {/* Unified Verified Account Profile & Edit Form */}
+      {/* Dedicated Student Profile (4 Sections + Permitted-Field Editing) */}
       {authUser && (
-        <AccountProfileView
+        <StudentProfileView
           authUser={authUser}
           embedded
           onBackToDashboard={() => onBackToDashboard?.()}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Student, UserRole, SubjectType } from '../types';
 import { soundService } from '../services/soundService';
 import { AutoSaveIndicator } from './AutoSaveIndicator';
@@ -6,6 +6,7 @@ import { AutoSaveIndicator } from './AutoSaveIndicator';
 interface HeaderProps {
   student?: Student;
   userRole?: UserRole;
+  photoURL?: string;
   language?: 'English' | 'Hindi';
   onToggleLanguage: (lang: 'English' | 'Hindi') => void;
   onNavigateHome?: () => void;
@@ -19,6 +20,7 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   student,
   userRole = 'CHILD',
+  photoURL,
   language = 'English',
   onToggleLanguage,
   onNavigateHome,
@@ -29,6 +31,15 @@ export const Header: React.FC<HeaderProps> = ({
   onSwitchSubject,
 }) => {
   const [showLangMenu, setShowLangMenu] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const safePhotoURL =
+    typeof photoURL === 'string' && photoURL.trim().startsWith('https://') && photoURL.trim().length <= 512
+      ? photoURL.trim()
+      : null;
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [safePhotoURL]);
 
   const currentRole = userRole || student?.viewMode || 'CHILD';
   const currentLang = language || student?.language || 'English';
@@ -205,13 +216,27 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <span
-            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl border flex items-center justify-center shrink-0 text-sm sm:text-base ${
+            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl border flex items-center justify-center shrink-0 text-sm sm:text-base overflow-hidden ${
               isProfileOpen
                 ? 'bg-white/20 border-white/40 text-white'
                 : 'bg-white border-blue-200 text-blue-700'
             }`}
           >
-            {currentRole === 'TEACHER' ? '👩‍🏫' : currentRole === 'PARENT' ? '👨‍👩‍👧' : '👦'}
+            {safePhotoURL && !avatarFailed ? (
+              <img
+                src={safePhotoURL}
+                alt="Profile"
+                className="w-full h-full object-cover"
+                referrerPolicy="no-referrer"
+                onError={() => setAvatarFailed(true)}
+              />
+            ) : currentRole === 'TEACHER' ? (
+              '👩‍🏫'
+            ) : currentRole === 'PARENT' ? (
+              '👨‍👩‍👧'
+            ) : (
+              '👦'
+            )}
           </span>
           <span className="text-left leading-tight">
             <span

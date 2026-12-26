@@ -277,6 +277,23 @@ export default function App() {
               );
             }
           }
+          // Non-blocking idempotent sync ensures unique role-specific Firestore profile exists after refresh
+          const activeFbUser = getFirebaseUser();
+          if (activeFbUser && activeFbUser.emailVerified) {
+            void firestoreService.syncAuthenticatedUser(
+              activeFbUser,
+              {
+                name: normalizedUser.name,
+                role: normalizedUser.role,
+                status: normalizedUser.status,
+                photoURL: normalizedUser.photoURL,
+                phone: normalizedUser.phone,
+                grade: normalizedUser.grade,
+                language: normalizedUser.language,
+              },
+              normalizedUser.authProvider === 'password' ? 'password' : 'google.com'
+            );
+          }
           enforceRoute(normalizedUser, window.location.pathname, window.location.search);
         } else {
           setAuthUser(null);
@@ -477,6 +494,24 @@ export default function App() {
       }
     }
 
+    // Non-blocking idempotent sync ensures unique role-specific Firestore profile exists on login/registration
+    const activeFbUser = getFirebaseUser();
+    if (activeFbUser && activeFbUser.emailVerified) {
+      void firestoreService.syncAuthenticatedUser(
+        activeFbUser,
+        {
+          name: normalizedUser.name,
+          role: normalizedUser.role,
+          status: normalizedUser.status,
+          photoURL: normalizedUser.photoURL,
+          phone: normalizedUser.phone,
+          grade: normalizedUser.grade,
+          language: normalizedUser.language,
+        },
+        normalizedUser.authProvider === 'password' ? 'password' : 'google.com'
+      );
+    }
+
     navigate(ROLE_DASHBOARD_PATH[normalizedUser.role], { replace: true });
   };
 
@@ -558,6 +593,7 @@ export default function App() {
             <Header
               student={headerStudent}
               userRole={effectiveRole}
+              photoURL={authUser.photoURL || getFirebaseUser()?.photoURL || undefined}
               language={headerStudent.language}
               onToggleLanguage={handleLanguageChange}
               activeSubject={authUser.role === 'STUDENT' ? student.activeSubject : undefined}

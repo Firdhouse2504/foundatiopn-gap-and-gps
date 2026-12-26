@@ -477,6 +477,59 @@ class AuthService {
     return res.data;
   }
 
+  public async getParentMyProfileDetails(): Promise<{
+    parentId: string;
+    firebaseUid: string | null;
+    username: string | null;
+    phone: string | null;
+    photoURL: string | null;
+    section: string | null;
+    assignedTeacher: { id: string | null; uid: string | null; name: string } | null;
+    linkedChildren: Array<{
+      id: string;
+      uid: string | null;
+      name: string;
+      email: string;
+      grade: string | null;
+      section: string | null;
+      status: string;
+      assignedTeacherName: string | null;
+      assignedTeacherUid: string | null;
+    }>;
+    pendingLinkRequestsCount: number;
+  }> {
+    const res = await authFetch('/api/parent/my-profile-details');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load parent profile details.');
+    return res.data;
+  }
+
+  public async getTeacherMyProfileDetails(): Promise<{
+    teacherId: string;
+    firebaseUid: string | null;
+    username: string | null;
+    phone: string | null;
+    photoURL: string | null;
+    isAdmin: boolean;
+    grade: string | null;
+    section: string | null;
+    classCode: { code: string; grade: string; section: string; isActive: boolean } | null;
+    assignedStudents: Array<{
+      id: string;
+      uid: string | null;
+      name: string;
+      email: string;
+      grade: string | null;
+      section: string | null;
+      status: string;
+      parents: Array<{ id: string; name: string; email: string }>;
+    }>;
+    linkedParentsCount: number;
+  }> {
+    const res = await authFetch('/api/teacher/my-profile-details');
+    if (!res.ok) throw new Error(res.data?.error || 'Could not load teacher profile details.');
+    return res.data;
+  }
+
   public async linkParentToStudent(parentId: string, studentEmailOrId: string): Promise<any> {
     const res = await authFetch('/api/auth/admin/link-parent', {
       method: 'POST',

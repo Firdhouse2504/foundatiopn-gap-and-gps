@@ -888,12 +888,195 @@
         "isRead",
         "createdAt"
       ]
+    },
+    "ParentProfile": {
+      "title": "ParentProfile",
+      "description": "Dedicated Parent profile keyed 1:1 to Firebase Auth UID with personal details and read-only assigned teacher metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30,
+          "pattern": "^[0-9+()\\s-]*$"
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "language": {
+          "type": "string",
+          "enum": ["English", "Hindi"]
+        },
+        "assignedTeacherUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "assignedTeacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google.com", "password"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "PENDING", "REJECTED"]
+        },
+        "registrationStatus": {
+          "type": "string",
+          "enum": ["INVITED", "PENDING_VERIFICATION", "ACTIVE", "REVOKED"]
+        },
+        "emailVerified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "parentId",
+        "name",
+        "email",
+        "language",
+        "authProvider",
+        "accountStatus",
+        "registrationStatus",
+        "emailVerified",
+        "createdAt",
+        "lastLoginAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherProfile": {
+      "title": "TeacherProfile",
+      "description": "Dedicated Class Teacher profile keyed 1:1 to Firebase Auth UID with personal details and read-only registration status.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30,
+          "pattern": "^[0-9+()\\s-]*$"
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "language": {
+          "type": "string",
+          "enum": ["English", "Hindi"]
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google.com", "password"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "PENDING", "REJECTED"]
+        },
+        "registrationStatus": {
+          "type": "string",
+          "enum": ["INVITED", "PENDING_VERIFICATION", "ACTIVE", "REVOKED"]
+        },
+        "emailVerified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "teacherId",
+        "name",
+        "email",
+        "language",
+        "authProvider",
+        "accountStatus",
+        "registrationStatus",
+        "emailVerified",
+        "createdAt",
+        "lastLoginAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/students/{studentUid}": {
       "schema": { "$ref": "#/entities/StudentProfile" },
       "description": "Per-student progress summary, study time, lessons completed, quiz stats, daily streak, and admin-assigned teacher UID."
+    },
+    "/parentProfiles/{parentUid}": {
+      "schema": { "$ref": "#/entities/ParentProfile" },
+      "description": "Dedicated Parent profile keyed 1:1 to Firebase Auth UID (strictly isolated to owner and admin)."
+    },
+    "/teacherProfiles/{teacherUid}": {
+      "schema": { "$ref": "#/entities/TeacherProfile" },
+      "description": "Dedicated Class Teacher profile keyed 1:1 to Firebase Auth UID (strictly isolated to owner and admin)."
     },
     "/studyActivities/{activityId}": {
       "schema": { "$ref": "#/entities/StudyActivity" },

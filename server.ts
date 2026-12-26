@@ -3762,6 +3762,128 @@ export async function createApp(options: CreateAppOptions = {}) {
     });
   });
 
+  // Read-only profile relationship summary for the authenticated Parent (strictly linked children only)
+  app.get('/api/parent/my-profile-details', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
+    const parent = authStore.getUserById(req.authUser!.id) || req.authUser!;
+    const linkedIds = Array.isArray(parent.linkedStudentIds) ? parent.linkedStudentIds : [];
+    const linkedChildren = linkedIds
+      .map((sid) => authStore.getUserById(sid))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s && s.role === 'STUDENT'))
+      .map((s) => {
+        const assignedTeacher = authStore.getTeacherForStudent(s.id);
+        return {
+          id: s.id,
+          uid: s.firebaseUid || null,
+          name: s.name,
+          email: s.email,
+          grade: s.grade || null,
+          section: s.section || null,
+          status: s.status,
+          assignedTeacherName: assignedTeacher?.name || s.assignedTeacherName || null,
+          assignedTeacherUid: assignedTeacher?.firebaseUid || s.assignedTeacherUid || null,
+        };
+      });
+
+    const firstTeacherFromChild = linkedChildren.find((c) => c.assignedTeacherName || c.assignedTeacherUid);
+    const directTeacher =
+      parent.assignedTeacherId ? authStore.getUserById(parent.assignedTeacherId) : null;
+    const assignedTeacher =
+      directTeacher || parent.assignedTeacherName || parent.assignedTeacherUid || firstTeacherFromChild
+        ? {
+            id: directTeacher?.id || parent.assignedTeacherId || null,
+            uid:
+              directTeacher?.firebaseUid ||
+              parent.assignedTeacherUid ||
+              firstTeacherFromChild?.assignedTeacherUid ||
+              null,
+            name:
+              directTeacher?.name ||
+              parent.assignedTeacherName ||
+              firstTeacherFromChild?.assignedTeacherName ||
+              'Class Teacher',
+          }
+        : null;
+
+    const pendingLinkRequestsCount = authStore
+      .listAllLinkRequests()
+      .filter((r) => r.parentId === parent.id && r.status === 'PENDING').length;
+
+    return res.json({
+      parentId: parent.id,
+      firebaseUid: parent.firebaseUid || null,
+      username: parent.username || null,
+      phone: parent.phone || null,
+      photoURL: parent.photoURL || null,
+      section: parent.section || null,
+      assignedTeacher,
+      linkedChildren,
+      pendingLinkRequestsCount,
+    });
+  });
+
+  // Read-only profile relationship summary for the authenticated Class Teacher (strictly assigned students only)
+  app.get('/api/teacher/my-profile-details', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
+    const teacher = authStore.getUserById(req.authUser!.id) || req.authUser!;
+    const classCode = invitationStore.getClassCodeForTeacher(teacher.id);
+    const assignedStudentUsers = authStore.getAssignedStudentsForTeacher(teacher.id);
+    const assignedStudentIds = new Set(assignedStudentUsers.map((s) => s.id));
+    const allUsers = authStore.listUsers();
+
+    const assignedStudents = assignedStudentUsers.map((s) => {
+      const parentIds = new Set(Array.isArray(s.linkedParentIds) ? s.linkedParentIds : []);
+      const linkedParents = allUsers
+        .filter((u) => u.role === 'PARENT' && (parentIds.has(u.id) || u.linkedStudentIds.includes(s.id)))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          email: p.email,
+        }));
+      return {
+        id: s.id,
+        uid: s.firebaseUid || null,
+        name: s.name,
+        email: s.email,
+        grade: s.grade || null,
+        section: s.section || null,
+        status: s.status,
+        parents: linkedParents,
+      };
+    });
+
+    const linkedParentIds = new Set<string>();
+    allUsers.forEach((u) => {
+      if (
+        u.role === 'PARENT' &&
+        (u.assignedTeacherId === teacher.id ||
+          (u.linkedTeacherIds || []).includes(teacher.id) ||
+          u.linkedStudentIds.some((sid) => assignedStudentIds.has(sid)))
+      ) {
+        linkedParentIds.add(u.id);
+      }
+    });
+
+    return res.json({
+      teacherId: teacher.id,
+      firebaseUid: teacher.firebaseUid || null,
+      username: teacher.username || null,
+      phone: teacher.phone || null,
+      photoURL: teacher.photoURL || null,
+      isAdmin: Boolean(teacher.isAdmin),
+      grade: classCode?.grade || teacher.grade || null,
+      section: classCode?.section || teacher.section || null,
+      classCode: classCode
+        ? {
+            code: classCode.code,
+            grade: classCode.grade,
+            section: classCode.section,
+            isActive: Boolean(classCode.isActive),
+          }
+        : null,
+      assignedStudents,
+      linkedParentsCount: linkedParentIds.size,
+    });
+  });
+
   // 5. Retrieve Individual Student Profile & Telemetry (Ownership & teacher assignment enforced)
   app.get('/api/students/:id', requireAuth, (req: AuthedRequest, res: Response) => {
     const requestedId = req.params.id;

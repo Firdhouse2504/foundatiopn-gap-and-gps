@@ -410,6 +410,65 @@ service cloud.firestore {
         && (!('readAt' in data) || data.readAt is timestamp);
     }
 
+    function isValidParentProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'parentId', 'name', 'email', 'language',
+          'authProvider', 'accountStatus', 'registrationStatus',
+          'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'parentId', 'name', 'email', 'phone', 'photoURL', 'language',
+          'assignedTeacherUid', 'assignedTeacherName', 'section',
+          'authProvider', 'accountStatus', 'registrationStatus',
+          'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidId(data.parentId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30 && data.phone.matches('^[0-9+()\\s-]*$')))
+        && isValidOptionalHttpsUrl(data, 'photoURL', 512)
+        && data.language in ['English', 'Hindi']
+        && isValidOptionalId(data, 'assignedTeacherUid')
+        && isValidOptionalString(data, 'assignedTeacherName', 100)
+        && isValidOptionalString(data, 'section', 12)
+        && data.authProvider in ['google.com', 'password']
+        && data.accountStatus in ['ACTIVE', 'PENDING', 'REJECTED']
+        && data.registrationStatus in ['INVITED', 'PENDING_VERIFICATION', 'ACTIVE', 'REVOKED']
+        && data.emailVerified is bool
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'teacherId', 'name', 'email', 'language',
+          'authProvider', 'accountStatus', 'registrationStatus',
+          'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'teacherId', 'name', 'email', 'phone', 'photoURL', 'language',
+          'section', 'authProvider', 'accountStatus', 'registrationStatus',
+          'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidId(data.teacherId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30 && data.phone.matches('^[0-9+()\\s-]*$')))
+        && isValidOptionalHttpsUrl(data, 'photoURL', 512)
+        && data.language in ['English', 'Hindi']
+        && isValidOptionalString(data, 'section', 12)
+        && data.authProvider in ['google.com', 'password']
+        && data.accountStatus in ['ACTIVE', 'PENDING', 'REJECTED']
+        && data.registrationStatus in ['INVITED', 'PENDING_VERIFICATION', 'ACTIVE', 'REVOKED']
+        && data.emailVerified is bool
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Authenticated user accounts linked 1:1 to Firebase UID (strictly isolated)
     match /users/{userUid} {
       allow get: if isValidId(userUid) && (
@@ -595,6 +654,98 @@ service cloud.firestore {
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'teacherUid', 'teacherName', 'section', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Dedicated Parent profile records (unique by Firebase UID; strictly isolated to owner and admin)
+    match /parentProfiles/{parentUid} {
+      allow get: if isValidId(parentUid) && (isOwner(parentUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(parentUid)
+        && isVerified()
+        && parentUid == request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(parentUid))
+        && get(/databases/$(database)/documents/users/$(parentUid)).data.role == 'PARENT'
+        && isValidParentProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && !('assignedTeacherUid' in incoming())
+        && !('assignedTeacherName' in incoming())
+        && !('section' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().lastLoginAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(parentUid)
+        && isVerified()
+        && isValidParentProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().parentId == existing().parentId
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(parentUid)
+            && incoming().accountStatus == existing().accountStatus
+            && incoming().registrationStatus == existing().registrationStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'phone', 'photoURL', 'language', 'lastLoginAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'assignedTeacherUid', 'assignedTeacherName', 'section', 'accountStatus', 'registrationStatus', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Dedicated Class Teacher profile records (unique by Firebase UID; strictly isolated to owner and admin)
+    match /teacherProfiles/{teacherUid} {
+      allow get: if isValidId(teacherUid) && (isOwner(teacherUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(teacherUid)
+        && isVerified()
+        && teacherUid == request.auth.uid
+        && (
+          isTeacher()
+          || (
+            exists(/databases/$(database)/documents/users/$(teacherUid))
+            && get(/databases/$(database)/documents/users/$(teacherUid)).data.role == 'TEACHER'
+          )
+        )
+        && isValidTeacherProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().lastLoginAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(teacherUid)
+        && isVerified()
+        && isValidTeacherProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().teacherId == existing().teacherId
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(teacherUid)
+            && incoming().accountStatus == existing().accountStatus
+            && incoming().registrationStatus == existing().registrationStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'phone', 'photoURL', 'language', 'lastLoginAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'section', 'accountStatus', 'registrationStatus', 'updatedAt'
             ])
           )
         );

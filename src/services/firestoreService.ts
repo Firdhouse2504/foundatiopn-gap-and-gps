@@ -894,6 +894,9 @@ class FirestoreService {
       role: 'STUDENT' | 'PARENT' | 'TEACHER';
       status: 'ACTIVE' | 'PENDING' | 'REJECTED';
       photoURL?: string;
+      phone?: string;
+      grade?: 'Class 3' | 'Class 4' | 'Class 5';
+      language?: 'English' | 'Hindi';
     },
     authProvider: 'google.com' | 'password' = 'google.com'
   ): Promise<boolean> {
@@ -908,19 +911,22 @@ class FirestoreService {
         ? rawPhoto.slice(0, 512)
         : '';
     const safeName = clampString(appUser.name || fbUser.displayName, 100, 'User');
+    const safePhone =
+      typeof appUser.phone === 'string'
+        ? appUser.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
+        : undefined;
 
     try {
       const snap = await getDoc(ref);
+      let effectiveStatus: 'ACTIVE' | 'PENDING' | 'REJECTED' =
+        appUser.role === 'STUDENT' || appUser.role === 'TEACHER'
+          ? 'ACTIVE'
+          : appUser.status === 'ACTIVE'
+          ? 'ACTIVE'
+          : 'PENDING';
       if (!snap.exists()) {
         // Match firestore.rules role/accountStatus invariants strictly
-        const createStatus =
-          appUser.role === 'STUDENT' || appUser.role === 'TEACHER'
-            ? 'ACTIVE'
-            : appUser.status === 'ACTIVE'
-            ? 'ACTIVE'
-            : 'PENDING';
-
-        await setDoc(ref, {
+        const userCreatePayload: Record<string, any> = {
           uid,
           name: safeName,
           email: fbUser.email.trim().toLowerCase(),
@@ -928,29 +934,208 @@ class FirestoreService {
           role: appUser.role,
           authProvider,
           loginStatus: 'Online',
-          accountStatus: createStatus,
+          accountStatus: effectiveStatus,
           emailVerified: true,
           registrationStatus: 'ACTIVE',
           createdAt: serverTimestamp(),
           lastLoginAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (safePhone) userCreatePayload.phone = safePhone;
+        await setDoc(ref, userCreatePayload);
       } else {
         const existingData = snap.data() || {};
         if (existingData.uid && existingData.uid !== uid) return false;
-        await updateDoc(ref, {
+        if (
+          existingData.accountStatus === 'ACTIVE' ||
+          existingData.accountStatus === 'PENDING' ||
+          existingData.accountStatus === 'REJECTED'
+        ) {
+          effectiveStatus = existingData.accountStatus;
+        }
+        const updatePayload: Record<string, any> = {
           name: safeName,
-          photoURL: safePhoto,
           authProvider,
           loginStatus: 'Online',
           emailVerified: true,
           lastLoginAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (safePhoto) {
+          updatePayload.photoURL = safePhoto;
+        }
+        if (safePhone !== undefined && safePhone.length > 0 && !existingData.phone) {
+          updatePayload.phone = safePhone;
+        }
+        await updateDoc(ref, updatePayload);
       }
+
+      // Automatically ensure the separate role-specific profile document exists (unique by Firebase UID, no duplicates)
+      await this.ensureRoleProfileDocument(
+        fbUser,
+        {
+          ...appUser,
+          name: safeName,
+          status: effectiveStatus,
+          photoURL: safePhoto || undefined,
+          phone: safePhone,
+        },
+        authProvider
+      );
       return true;
     } catch {
       // Server auth store remains authoritative; skip silently if Firestore rules deny (e.g. non-bootstrapped teacher)
+      return false;
+    }
+  }
+
+  /**
+   * Automatically create the authenticated user's unique role-specific Firestore profile
+   * (`/students/{uid}`, `/parentProfiles/{uid}`, or `/teacherProfiles/{uid}`) if missing.
+   * Never creates duplicates and never overwrites existing learning progress or user-edited fields.
+   */
+  public async ensureRoleProfileDocument(
+    fbUser: User,
+    appUser: {
+      name: string;
+      role: 'STUDENT' | 'PARENT' | 'TEACHER';
+      status: 'ACTIVE' | 'PENDING' | 'REJECTED';
+      photoURL?: string;
+      phone?: string;
+      grade?: 'Class 3' | 'Class 4' | 'Class 5';
+      language?: 'English' | 'Hindi';
+    },
+    authProvider: 'google.com' | 'password' = 'google.com'
+  ): Promise<boolean> {
+    if (!fbUser || !fbUser.uid || !fbUser.email || !fbUser.emailVerified) return false;
+    if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) return false;
+
+    const uid = fbUser.uid;
+    const safeName = clampString(appUser.name || fbUser.displayName, 100, 'User');
+    const safeEmail = fbUser.email.trim().toLowerCase().slice(0, 160);
+    const rawPhoto = appUser.photoURL || fbUser.photoURL || '';
+    const safePhoto =
+      typeof rawPhoto === 'string' && rawPhoto.startsWith('https://')
+        ? rawPhoto.slice(0, 512)
+        : '';
+    const safePhone =
+      typeof appUser.phone === 'string'
+        ? appUser.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
+        : '';
+    const safeLanguage: 'English' | 'Hindi' = appUser.language === 'Hindi' ? 'Hindi' : 'English';
+    const safeGrade: 'Class 3' | 'Class 4' | 'Class 5' =
+      appUser.grade === 'Class 3' || appUser.grade === 'Class 4' || appUser.grade === 'Class 5'
+        ? appUser.grade
+        : 'Class 5';
+
+    try {
+      if (appUser.role === 'STUDENT') {
+        const studentRef = doc(db, 'students', uid);
+        const snap = await getDoc(studentRef);
+        if (snap.exists()) {
+          // Reuse existing student progress document intact without overwriting progress/scores/assignments
+          return true;
+        }
+        // Strictly omit teacherUid, teacherName, section on create (assigned by admin/backend only)
+        await setDoc(studentRef, {
+          ownerId: uid,
+          studentId: uid,
+          name: safeName,
+          grade: safeGrade,
+          language: safeLanguage,
+          activeSubject: 'MATH',
+          activeSkillId: 'num-rec',
+          creditPoints: 0,
+          completedActivitiesCount: 0,
+          completedLessonsCount: 0,
+          studyTimeSeconds: 0,
+          quizAttemptsCount: 0,
+          quizCorrectCount: 0,
+          currentStreak: 0,
+          bestStreak: 0,
+          totalPuzzlesSolved: 0,
+          masteredSkillCount: 0,
+          lastActiveDate: new Date().toISOString().slice(0, 10),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      }
+
+      if (appUser.role === 'PARENT') {
+        const parentRef = doc(db, 'parentProfiles', uid);
+        const snap = await getDoc(parentRef);
+        if (!snap.exists()) {
+          // Strictly omit assignedTeacherUid, assignedTeacherName, section on create per firestore.rules
+          const payload: Record<string, any> = {
+            uid,
+            parentId: uid,
+            name: safeName,
+            email: safeEmail,
+            phone: safePhone,
+            photoURL: safePhoto,
+            language: safeLanguage,
+            authProvider,
+            accountStatus:
+              appUser.status === 'ACTIVE' || appUser.status === 'REJECTED'
+                ? appUser.status
+                : 'PENDING',
+            registrationStatus: 'ACTIVE',
+            emailVerified: true,
+            createdAt: serverTimestamp(),
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(parentRef, payload);
+        } else {
+          // Update only login timestamp and non-empty photoURL; never overwrite user-edited fields
+          const updatePayload: Record<string, any> = {
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (safePhoto && !snap.data()?.photoURL) {
+            updatePayload.photoURL = safePhoto;
+          }
+          await updateDoc(parentRef, updatePayload);
+        }
+        return true;
+      }
+
+      if (appUser.role === 'TEACHER') {
+        const teacherRef = doc(db, 'teacherProfiles', uid);
+        const snap = await getDoc(teacherRef);
+        if (!snap.exists()) {
+          await setDoc(teacherRef, {
+            uid,
+            teacherId: uid,
+            name: safeName,
+            email: safeEmail,
+            phone: safePhone,
+            photoURL: safePhoto,
+            language: safeLanguage,
+            authProvider,
+            accountStatus: 'ACTIVE',
+            registrationStatus: 'ACTIVE',
+            emailVerified: true,
+            createdAt: serverTimestamp(),
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          // Update only login timestamp and non-empty photoURL; never overwrite user-edited fields
+          const updatePayload: Record<string, any> = {
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (safePhoto && !snap.data()?.photoURL) {
+            updatePayload.photoURL = safePhoto;
+          }
+          await updateDoc(teacherRef, updatePayload);
+        }
+        return true;
+      }
+      return false;
+    } catch {
       return false;
     }
   }
@@ -963,6 +1148,7 @@ class FirestoreService {
     name?: string;
     email?: string;
     phone?: string;
+    photoURL?: string;
     role?: 'STUDENT' | 'PARENT' | 'TEACHER';
     accountStatus?: 'ACTIVE' | 'PENDING' | 'REJECTED';
     registrationStatus?: string;
@@ -981,11 +1167,16 @@ class FirestoreService {
       const snap = await getDoc(doc(db, 'users', activeUid));
       if (!snap.exists()) return null;
       const d = snap.data() || {};
+      const safePhoto =
+        typeof d.photoURL === 'string' && d.photoURL.startsWith('https://')
+          ? d.photoURL.slice(0, 512)
+          : undefined;
       return {
         uid: activeUid,
         name: typeof d.name === 'string' ? d.name : undefined,
         email: typeof d.email === 'string' ? d.email : undefined,
         phone: typeof d.phone === 'string' ? d.phone : undefined,
+        photoURL: safePhoto,
         role: d.role,
         accountStatus: d.accountStatus,
         registrationStatus: d.registrationStatus,
@@ -1000,6 +1191,196 @@ class FirestoreService {
       };
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Read the authenticated parent's own `/parentProfiles/{uid}` document from Firestore.
+   */
+  public async getOwnParentProfile(uid?: string | null): Promise<{
+    uid: string;
+    parentId?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    photoURL?: string;
+    language?: 'English' | 'Hindi';
+    assignedTeacherUid?: string;
+    assignedTeacherName?: string;
+    section?: string;
+    authProvider?: string;
+    accountStatus?: 'ACTIVE' | 'PENDING' | 'REJECTED';
+    registrationStatus?: string;
+    emailVerified?: boolean;
+    createdAt?: any;
+    lastLoginAt?: any;
+    updatedAt?: any;
+  } | null> {
+    const activeUid = uid || auth.currentUser?.uid;
+    if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return null;
+    try {
+      const snap = await getDoc(doc(db, 'parentProfiles', activeUid));
+      if (!snap.exists()) return null;
+      const d = snap.data() || {};
+      return {
+        uid: activeUid,
+        parentId: typeof d.parentId === 'string' ? d.parentId : activeUid,
+        name: typeof d.name === 'string' ? d.name : undefined,
+        email: typeof d.email === 'string' ? d.email : undefined,
+        phone: typeof d.phone === 'string' ? d.phone : undefined,
+        photoURL:
+          typeof d.photoURL === 'string' && d.photoURL.startsWith('https://')
+            ? d.photoURL.slice(0, 512)
+            : undefined,
+        language: d.language === 'Hindi' ? 'Hindi' : d.language === 'English' ? 'English' : undefined,
+        assignedTeacherUid: typeof d.assignedTeacherUid === 'string' ? d.assignedTeacherUid : undefined,
+        assignedTeacherName: typeof d.assignedTeacherName === 'string' ? d.assignedTeacherName : undefined,
+        section: typeof d.section === 'string' ? d.section : undefined,
+        authProvider: typeof d.authProvider === 'string' ? d.authProvider : undefined,
+        accountStatus: d.accountStatus,
+        registrationStatus: typeof d.registrationStatus === 'string' ? d.registrationStatus : undefined,
+        emailVerified: typeof d.emailVerified === 'boolean' ? d.emailVerified : undefined,
+        createdAt: d.createdAt,
+        lastLoginAt: d.lastLoginAt,
+        updatedAt: d.updatedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Update ONLY owner-permitted fields (`name`, `phone`, `language`) on `/parentProfiles/{uid}`.
+   */
+  public async updateOwnParentProfile(
+    uid: string,
+    updates: { name: string; phone?: string; language?: 'English' | 'Hindi' }
+  ): Promise<{ saved: boolean; exists: boolean; error?: string }> {
+    const activeUid = this.isReadyForWrites();
+    if (!activeUid || activeUid !== uid) {
+      return { saved: false, exists: false, error: 'Please sign in with your verified Parent account.' };
+    }
+    const safeName = clampString(updates.name, 100, '');
+    if (safeName.length < 2) {
+      return { saved: false, exists: false, error: 'Full name must be at least 2 characters.' };
+    }
+    const safePhone =
+      typeof updates.phone === 'string'
+        ? updates.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
+        : '';
+    const safeLanguage: 'English' | 'Hindi' = updates.language === 'Hindi' ? 'Hindi' : 'English';
+    try {
+      const ref = doc(db, 'parentProfiles', activeUid);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        return { saved: false, exists: false };
+      }
+      await updateDoc(ref, {
+        name: safeName,
+        phone: safePhone,
+        language: safeLanguage,
+        updatedAt: serverTimestamp(),
+      });
+      return { saved: true, exists: true };
+    } catch (err: any) {
+      return {
+        saved: false,
+        exists: true,
+        error: err?.message || 'Could not update your Parent profile in Cloud Firestore.',
+      };
+    }
+  }
+
+  /**
+   * Read the authenticated teacher's own `/teacherProfiles/{uid}` document from Firestore.
+   */
+  public async getOwnTeacherProfile(uid?: string | null): Promise<{
+    uid: string;
+    teacherId?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    photoURL?: string;
+    language?: 'English' | 'Hindi';
+    section?: string;
+    authProvider?: string;
+    accountStatus?: 'ACTIVE' | 'PENDING' | 'REJECTED';
+    registrationStatus?: string;
+    emailVerified?: boolean;
+    createdAt?: any;
+    lastLoginAt?: any;
+    updatedAt?: any;
+  } | null> {
+    const activeUid = uid || auth.currentUser?.uid;
+    if (!activeUid || !auth.currentUser || auth.currentUser.uid !== activeUid) return null;
+    try {
+      const snap = await getDoc(doc(db, 'teacherProfiles', activeUid));
+      if (!snap.exists()) return null;
+      const d = snap.data() || {};
+      return {
+        uid: activeUid,
+        teacherId: typeof d.teacherId === 'string' ? d.teacherId : activeUid,
+        name: typeof d.name === 'string' ? d.name : undefined,
+        email: typeof d.email === 'string' ? d.email : undefined,
+        phone: typeof d.phone === 'string' ? d.phone : undefined,
+        photoURL:
+          typeof d.photoURL === 'string' && d.photoURL.startsWith('https://')
+            ? d.photoURL.slice(0, 512)
+            : undefined,
+        language: d.language === 'Hindi' ? 'Hindi' : d.language === 'English' ? 'English' : undefined,
+        section: typeof d.section === 'string' ? d.section : undefined,
+        authProvider: typeof d.authProvider === 'string' ? d.authProvider : undefined,
+        accountStatus: d.accountStatus,
+        registrationStatus: typeof d.registrationStatus === 'string' ? d.registrationStatus : undefined,
+        emailVerified: typeof d.emailVerified === 'boolean' ? d.emailVerified : undefined,
+        createdAt: d.createdAt,
+        lastLoginAt: d.lastLoginAt,
+        updatedAt: d.updatedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Update ONLY owner-permitted fields (`name`, `phone`, `language`) on `/teacherProfiles/{uid}`.
+   */
+  public async updateOwnTeacherProfile(
+    uid: string,
+    updates: { name: string; phone?: string; language?: 'English' | 'Hindi' }
+  ): Promise<{ saved: boolean; exists: boolean; error?: string }> {
+    const activeUid = this.isReadyForWrites();
+    if (!activeUid || activeUid !== uid) {
+      return { saved: false, exists: false, error: 'Please sign in with your verified Class Teacher account.' };
+    }
+    const safeName = clampString(updates.name, 100, '');
+    if (safeName.length < 2) {
+      return { saved: false, exists: false, error: 'Full name must be at least 2 characters.' };
+    }
+    const safePhone =
+      typeof updates.phone === 'string'
+        ? updates.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
+        : '';
+    const safeLanguage: 'English' | 'Hindi' = updates.language === 'Hindi' ? 'Hindi' : 'English';
+    try {
+      const ref = doc(db, 'teacherProfiles', activeUid);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        return { saved: false, exists: false };
+      }
+      await updateDoc(ref, {
+        name: safeName,
+        phone: safePhone,
+        language: safeLanguage,
+        updatedAt: serverTimestamp(),
+      });
+      return { saved: true, exists: true };
+    } catch (err: any) {
+      return {
+        saved: false,
+        exists: true,
+        error: err?.message || 'Could not update your Class Teacher profile in Cloud Firestore.',
+      };
     }
   }
 
