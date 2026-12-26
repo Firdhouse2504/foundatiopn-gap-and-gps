@@ -71,6 +71,7 @@ export interface FirestoreStudentRecord {
   teacherUid?: string;
   teacherName?: string;
   section?: string;
+  username?: string;
   name: string;
   grade: 'Class 3' | 'Class 4' | 'Class 5';
   language: 'English' | 'Hindi';
@@ -891,6 +892,7 @@ class FirestoreService {
     fbUser: User,
     appUser: {
       name: string;
+      username?: string;
       role: 'STUDENT' | 'PARENT' | 'TEACHER';
       status: 'ACTIVE' | 'PENDING' | 'REJECTED';
       photoURL?: string;
@@ -911,6 +913,8 @@ class FirestoreService {
         ? rawPhoto.slice(0, 512)
         : '';
     const safeName = clampString(appUser.name || fbUser.displayName, 100, 'User');
+    const rawUsername = typeof appUser.username === 'string' ? appUser.username.trim().toLowerCase() : '';
+    const safeUsername = /^[a-z0-9._-]{3,30}$/.test(rawUsername) ? rawUsername : undefined;
     const safePhone =
       typeof appUser.phone === 'string'
         ? appUser.phone.trim().replace(/[^0-9+()\s-]/g, '').slice(0, 30)
@@ -941,6 +945,7 @@ class FirestoreService {
           lastLoginAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+        if (safeUsername) userCreatePayload.username = safeUsername;
         if (safePhone) userCreatePayload.phone = safePhone;
         await setDoc(ref, userCreatePayload);
       } else {
@@ -961,6 +966,9 @@ class FirestoreService {
           lastLoginAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+        if (safeUsername && !existingData.username) {
+          updatePayload.username = safeUsername;
+        }
         if (safePhoto) {
           updatePayload.photoURL = safePhoto;
         }
@@ -976,6 +984,7 @@ class FirestoreService {
         {
           ...appUser,
           name: safeName,
+          username: safeUsername,
           status: effectiveStatus,
           photoURL: safePhoto || undefined,
           phone: safePhone,
@@ -998,6 +1007,7 @@ class FirestoreService {
     fbUser: User,
     appUser: {
       name: string;
+      username?: string;
       role: 'STUDENT' | 'PARENT' | 'TEACHER';
       status: 'ACTIVE' | 'PENDING' | 'REJECTED';
       photoURL?: string;
@@ -1013,6 +1023,8 @@ class FirestoreService {
     const uid = fbUser.uid;
     const safeName = clampString(appUser.name || fbUser.displayName, 100, 'User');
     const safeEmail = fbUser.email.trim().toLowerCase().slice(0, 160);
+    const rawUsername = typeof appUser.username === 'string' ? appUser.username.trim().toLowerCase() : '';
+    const safeUsername = /^[a-z0-9._-]{3,30}$/.test(rawUsername) ? rawUsername : undefined;
     const rawPhoto = appUser.photoURL || fbUser.photoURL || '';
     const safePhoto =
       typeof rawPhoto === 'string' && rawPhoto.startsWith('https://')
@@ -1033,11 +1045,17 @@ class FirestoreService {
         const studentRef = doc(db, 'students', uid);
         const snap = await getDoc(studentRef);
         if (snap.exists()) {
+          if (safeUsername && !snap.data()?.username) {
+            await updateDoc(studentRef, {
+              username: safeUsername,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
           // Reuse existing student progress document intact without overwriting progress/scores/assignments
           return true;
         }
         // Strictly omit teacherUid, teacherName, section on create (assigned by admin/backend only)
-        await setDoc(studentRef, {
+        const studentPayload: Record<string, any> = {
           ownerId: uid,
           studentId: uid,
           name: safeName,
@@ -1058,7 +1076,9 @@ class FirestoreService {
           lastActiveDate: new Date().toISOString().slice(0, 10),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (safeUsername) studentPayload.username = safeUsername;
+        await setDoc(studentRef, studentPayload);
         return true;
       }
 
@@ -1086,13 +1106,17 @@ class FirestoreService {
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (safeUsername) payload.username = safeUsername;
           await setDoc(parentRef, payload);
         } else {
-          // Update only login timestamp and non-empty photoURL; never overwrite user-edited fields
+          // Update only login timestamp, missing username, and non-empty photoURL; never overwrite user-edited fields
           const updatePayload: Record<string, any> = {
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (safeUsername && !snap.data()?.username) {
+            updatePayload.username = safeUsername;
+          }
           if (safePhoto && !snap.data()?.photoURL) {
             updatePayload.photoURL = safePhoto;
           }
@@ -1105,7 +1129,7 @@ class FirestoreService {
         const teacherRef = doc(db, 'teacherProfiles', uid);
         const snap = await getDoc(teacherRef);
         if (!snap.exists()) {
-          await setDoc(teacherRef, {
+          const payload: Record<string, any> = {
             uid,
             teacherId: uid,
             name: safeName,
@@ -1120,13 +1144,18 @@ class FirestoreService {
             createdAt: serverTimestamp(),
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (safeUsername) payload.username = safeUsername;
+          await setDoc(teacherRef, payload);
         } else {
-          // Update only login timestamp and non-empty photoURL; never overwrite user-edited fields
+          // Update only login timestamp, missing username, and non-empty photoURL; never overwrite user-edited fields
           const updatePayload: Record<string, any> = {
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (safeUsername && !snap.data()?.username) {
+            updatePayload.username = safeUsername;
+          }
           if (safePhoto && !snap.data()?.photoURL) {
             updatePayload.photoURL = safePhoto;
           }
@@ -1145,6 +1174,7 @@ class FirestoreService {
    */
   public async getOwnUserProfile(uid?: string | null): Promise<{
     uid: string;
+    username?: string;
     name?: string;
     email?: string;
     phone?: string;
@@ -1173,6 +1203,7 @@ class FirestoreService {
           : undefined;
       return {
         uid: activeUid,
+        username: typeof d.username === 'string' ? d.username : undefined,
         name: typeof d.name === 'string' ? d.name : undefined,
         email: typeof d.email === 'string' ? d.email : undefined,
         phone: typeof d.phone === 'string' ? d.phone : undefined,
@@ -1200,6 +1231,7 @@ class FirestoreService {
   public async getOwnParentProfile(uid?: string | null): Promise<{
     uid: string;
     parentId?: string;
+    username?: string;
     name?: string;
     email?: string;
     phone?: string;
@@ -1225,6 +1257,7 @@ class FirestoreService {
       return {
         uid: activeUid,
         parentId: typeof d.parentId === 'string' ? d.parentId : activeUid,
+        username: typeof d.username === 'string' ? d.username : undefined,
         name: typeof d.name === 'string' ? d.name : undefined,
         email: typeof d.email === 'string' ? d.email : undefined,
         phone: typeof d.phone === 'string' ? d.phone : undefined,
@@ -1297,6 +1330,7 @@ class FirestoreService {
   public async getOwnTeacherProfile(uid?: string | null): Promise<{
     uid: string;
     teacherId?: string;
+    username?: string;
     name?: string;
     email?: string;
     phone?: string;
@@ -1320,6 +1354,7 @@ class FirestoreService {
       return {
         uid: activeUid,
         teacherId: typeof d.teacherId === 'string' ? d.teacherId : activeUid,
+        username: typeof d.username === 'string' ? d.username : undefined,
         name: typeof d.name === 'string' ? d.name : undefined,
         email: typeof d.email === 'string' ? d.email : undefined,
         phone: typeof d.phone === 'string' ? d.phone : undefined,
@@ -1729,6 +1764,69 @@ class FirestoreService {
       }
     } catch {
       return;
+    }
+  }
+
+  /**
+   * Mirrors the teacher's permanent locked class code to `/teacherClassCodes/{teacherUid}`.
+   * `code`, `teacherUid`, `teacherId`, `isLocked`, and `createdAt` are strictly immutable once created.
+   */
+  public async syncTeacherClassCode(
+    fbUser: User | null | undefined,
+    classCode: {
+      teacherId: string;
+      teacherName: string;
+      code: string;
+      grade: 'Class 3' | 'Class 4' | 'Class 5';
+      section: string;
+      isActive: boolean;
+      usageCount: number;
+    }
+  ): Promise<boolean> {
+    if (!fbUser || !fbUser.uid || !fbUser.emailVerified) return false;
+    if (!auth.currentUser || auth.currentUser.uid !== fbUser.uid) return false;
+    const uid = fbUser.uid;
+    const safeCode = String(classCode.code || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    if (safeCode.length < 4 || safeCode.length > 32) return false;
+    const safeGrade: 'Class 3' | 'Class 4' | 'Class 5' =
+      classCode.grade === 'Class 3' || classCode.grade === 'Class 4' || classCode.grade === 'Class 5'
+        ? classCode.grade
+        : 'Class 5';
+    const safeSection = clampString(classCode.section || 'A', 12, 'A').toUpperCase();
+    const safeTeacherName = clampString(classCode.teacherName || fbUser.displayName || 'Class Teacher', 100, 'Class Teacher');
+    const safeUsage = Math.max(0, Math.floor(Number(classCode.usageCount) || 0));
+
+    try {
+      const codeRef = doc(db, 'teacherClassCodes', uid);
+      const snap = await getDoc(codeRef);
+      if (!snap.exists()) {
+        await setDoc(codeRef, {
+          teacherUid: uid,
+          teacherId: clampString(classCode.teacherId, 64, uid),
+          teacherName: safeTeacherName,
+          code: safeCode,
+          grade: safeGrade,
+          section: safeSection,
+          isActive: Boolean(classCode.isActive),
+          isLocked: true,
+          usageCount: safeUsage,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        // Strictly update only mutable metadata — NEVER touch code, teacherUid, teacherId, isLocked, or createdAt
+        await updateDoc(codeRef, {
+          teacherName: safeTeacherName,
+          grade: safeGrade,
+          section: safeSection,
+          isActive: Boolean(classCode.isActive),
+          usageCount: safeUsage,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return true;
+    } catch {
+      return false;
     }
   }
 }

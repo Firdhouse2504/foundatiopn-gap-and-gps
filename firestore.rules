@@ -93,6 +93,14 @@ service cloud.firestore {
       return (val is int || val is float) && val >= 0 && val <= maxVal;
     }
 
+    function isValidOptionalUsername(data) {
+      return !('username' in data)
+        || (data.username is string
+            && data.username.size() >= 3
+            && data.username.size() <= 30
+            && data.username.matches('^[a-z0-9._-]{3,30}$'));
+    }
+
     function isValidStudentProfile(data) {
       return data.keys().hasAll([
           'ownerId', 'studentId', 'name', 'grade', 'language',
@@ -103,7 +111,7 @@ service cloud.firestore {
           'masteredSkillCount', 'lastActiveDate', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'studentId', 'teacherUid', 'teacherName', 'section',
+          'ownerId', 'studentId', 'username', 'teacherUid', 'teacherName', 'section',
           'name', 'grade', 'language',
           'activeSubject', 'activeSkillId', 'creditPoints',
           'completedActivitiesCount', 'completedLessonsCount',
@@ -113,6 +121,7 @@ service cloud.firestore {
         ])
         && isValidId(data.ownerId)
         && isValidId(data.studentId)
+        && isValidOptionalUsername(data)
         && isValidOptionalId(data, 'teacherUid')
         && isValidOptionalString(data, 'teacherName', 100)
         && isValidOptionalString(data, 'section', 12)
@@ -262,13 +271,14 @@ service cloud.firestore {
           'loginStatus', 'accountStatus', 'createdAt', 'lastLoginAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'name', 'email', 'phone', 'photoURL', 'role',
+          'uid', 'username', 'name', 'email', 'phone', 'photoURL', 'role',
           'assignedTeacherUid', 'assignedTeacherName', 'section',
           'authProvider', 'loginStatus', 'accountStatus',
           'emailVerified', 'registrationStatus',
           'createdAt', 'lastLoginAt', 'updatedAt'
         ])
         && isValidId(data.uid)
+        && isValidOptionalUsername(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30 && data.phone.matches('^[0-9+()\\s-]*$')))
@@ -417,13 +427,14 @@ service cloud.firestore {
           'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'parentId', 'name', 'email', 'phone', 'photoURL', 'language',
+          'uid', 'parentId', 'username', 'name', 'email', 'phone', 'photoURL', 'language',
           'assignedTeacherUid', 'assignedTeacherName', 'section',
           'authProvider', 'accountStatus', 'registrationStatus',
           'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidId(data.parentId)
+        && isValidOptionalUsername(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30 && data.phone.matches('^[0-9+()\\s-]*$')))
@@ -448,12 +459,13 @@ service cloud.firestore {
           'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'teacherId', 'name', 'email', 'phone', 'photoURL', 'language',
+          'uid', 'teacherId', 'username', 'name', 'email', 'phone', 'photoURL', 'language',
           'section', 'authProvider', 'accountStatus', 'registrationStatus',
           'emailVerified', 'createdAt', 'lastLoginAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidId(data.teacherId)
+        && isValidOptionalUsername(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30 && data.phone.matches('^[0-9+()\\s-]*$')))
@@ -466,6 +478,30 @@ service cloud.firestore {
         && data.emailVerified is bool
         && data.createdAt is timestamp
         && data.lastLoginAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherClassCode(data) {
+      return data.keys().hasAll([
+          'teacherUid', 'teacherId', 'teacherName', 'code',
+          'grade', 'section', 'isActive', 'isLocked',
+          'usageCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'teacherUid', 'teacherId', 'teacherName', 'code',
+          'grade', 'section', 'isActive', 'isLocked',
+          'usageCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.teacherUid)
+        && isValidId(data.teacherId)
+        && data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 100
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9-]{4,32}$')
+        && data.grade in ['Class 3', 'Class 4', 'Class 5']
+        && data.section is string && data.section.size() >= 1 && data.section.size() <= 12
+        && data.isActive is bool
+        && data.isLocked == true
+        && isNonNegNumber(data.usageCount, 1000000)
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -506,8 +542,9 @@ service cloud.firestore {
             isOwner(userUid)
             && incoming().role == existing().role
             && incoming().accountStatus == existing().accountStatus
+            && (!('username' in existing()) || incoming().username == existing().username)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'phone', 'photoURL', 'authProvider', 'loginStatus', 'emailVerified', 'lastLoginAt', 'updatedAt'
+              'name', 'username', 'phone', 'photoURL', 'authProvider', 'loginStatus', 'emailVerified', 'lastLoginAt', 'updatedAt'
             ])
           ) ||
           (
@@ -642,8 +679,9 @@ service cloud.firestore {
         && (
           (
             studentUid == request.auth.uid
+            && (!('username' in existing()) || incoming().username == existing().username)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'studentId', 'name', 'grade', 'language', 'activeSubject', 'activeSkillId',
+              'studentId', 'username', 'name', 'grade', 'language', 'activeSubject', 'activeSkillId',
               'creditPoints', 'completedActivitiesCount', 'completedLessonsCount',
               'studyTimeSeconds', 'quizAttemptsCount', 'quizCorrectCount',
               'currentStreak', 'bestStreak', 'totalPuzzlesSolved',
@@ -691,8 +729,9 @@ service cloud.firestore {
             isOwner(parentUid)
             && incoming().accountStatus == existing().accountStatus
             && incoming().registrationStatus == existing().registrationStatus
+            && (!('username' in existing()) || incoming().username == existing().username)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'phone', 'photoURL', 'language', 'lastLoginAt', 'updatedAt'
+              'name', 'username', 'phone', 'photoURL', 'language', 'lastLoginAt', 'updatedAt'
             ])
           ) ||
           (
@@ -738,8 +777,9 @@ service cloud.firestore {
             isOwner(teacherUid)
             && incoming().accountStatus == existing().accountStatus
             && incoming().registrationStatus == existing().registrationStatus
+            && (!('username' in existing()) || incoming().username == existing().username)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'phone', 'photoURL', 'language', 'lastLoginAt', 'updatedAt'
+              'name', 'username', 'phone', 'photoURL', 'language', 'lastLoginAt', 'updatedAt'
             ])
           ) ||
           (
@@ -749,6 +789,41 @@ service cloud.firestore {
             ])
           )
         );
+      allow delete: if false;
+    }
+
+    // Permanent locked Class Teacher registration code (code string is immutable once created)
+    match /teacherClassCodes/{teacherUid} {
+      allow get: if isValidId(teacherUid) && (isOwner(teacherUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(teacherUid)
+        && isVerified()
+        && teacherUid == request.auth.uid
+        && (
+          isTeacher()
+          || (
+            exists(/databases/$(database)/documents/users/$(teacherUid))
+            && get(/databases/$(database)/documents/users/$(teacherUid)).data.role == 'TEACHER'
+          )
+        )
+        && isValidTeacherClassCode(incoming())
+        && incoming().teacherUid == request.auth.uid
+        && incoming().isLocked == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(teacherUid)
+        && isVerified()
+        && isValidTeacherClassCode(incoming())
+        && incoming().teacherUid == existing().teacherUid
+        && incoming().teacherId == existing().teacherId
+        && incoming().code == existing().code
+        && incoming().isLocked == true
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(teacherUid) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'teacherName', 'grade', 'section', 'isActive', 'usageCount', 'updatedAt'
+        ]);
       allow delete: if false;
     }
 

@@ -110,7 +110,28 @@ function notifyPartiesForPendingLinkRequest(linkReq?: ParentLinkRequest | null) 
     return;
   }
 
-  // Unmatched identifier: notify active admin teacher(s) so the request never vanishes silently
+  // Unmatched identifier: notify the specific requested teacher (if parent registered with their permanent class code)
+  // and fall back to active admin teacher(s) if no teacher was attached.
+  const requestedTeacher = linkReq.requestedTeacherId
+    ? authStore.getUserById(linkReq.requestedTeacherId)
+    : undefined;
+  if (requestedTeacher && requestedTeacher.role === 'TEACHER' && requestedTeacher.status === 'ACTIVE') {
+    notificationsStore.createNotification({
+      recipientUserId: requestedTeacher.id,
+      recipientUid: requestedTeacher.firebaseUid,
+      recipientRole: 'TEACHER',
+      senderUid,
+      senderName: parentName,
+      senderRole: 'PARENT',
+      type: 'SYSTEM_LINK',
+      title: 'Parent–Child Link Request (Awaiting Child)',
+      body: `${parentName}${parentEmail ? ` (${parentEmail})` : ''} registered with your class code and requested to link with "${linkReq.requestedStudentIdentifier}". Once that student joins with your class code, verify and approve in Account Management.`,
+      relatedLinkRequestId: linkReq.id,
+      dedupeKey: `link-req:${linkReq.id}:teacher:${requestedTeacher.id}`,
+    });
+    return;
+  }
+
   const adminTeachers = authStore
     .listTeachers()
     .filter((t) => t.status === 'ACTIVE' && isAdminUser(t));
@@ -768,15 +789,29 @@ export async function createApp(options: CreateAppOptions = {}) {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Registration failed.' });
     }
 
-    // Record common class code usage & auto-link student / parent / child
+    // Ensure every new Class Teacher immediately gets ONE permanent, locked class code
+    if (role === 'TEACHER') {
+      invitationStore.getOrCreatePermanentClassCode({
+        teacherId: result.user.id,
+        teacherUid: result.user.firebaseUid,
+        teacherName: result.user.name,
+        grade: result.user.grade || 'Class 5',
+        section: result.user.section || 'A',
+      });
+    }
+
+    // Record common class code usage & queue teacher-approved parent–child requests (NO auto-linking)
     if (matchedClassCode) {
       invitationStore.incrementClassCodeUsage(matchedClassCode.id);
       if (role === 'STUDENT') {
-        authStore.autoFulfillPendingParentRequestsForStudent(
+        const matchedReqs = authStore.matchPendingParentRequestsForStudent(
           result.user.id,
           matchedClassCode.teacherId,
           matchedClassCode.teacherName
         );
+        for (const reqItem of matchedReqs) {
+          notifyPartiesForPendingLinkRequest(reqItem);
+        }
       } else if (role === 'PARENT' && childIdentifier) {
         const tryRes = authStore.tryLinkParentWithChildByIdentifier({
           parentId: result.user.id,
@@ -1119,6 +1154,17 @@ export async function createApp(options: CreateAppOptions = {}) {
           })()
         : null);
 
+    // Ensure every Teacher has ONE permanent, locked class code (never regenerated on login/refresh)
+    if (confirmedGoogleUser.role === 'TEACHER') {
+      invitationStore.getOrCreatePermanentClassCode({
+        teacherId: confirmedGoogleUser.id,
+        teacherUid: verifiedToken.uid,
+        teacherName: confirmedGoogleUser.name,
+        grade: confirmedGoogleUser.grade || 'Class 5',
+        section: confirmedGoogleUser.section || 'A',
+      });
+    }
+
     if (result.isNew && googleCodeToUse && (confirmedGoogleUser.role === 'STUDENT' || confirmedGoogleUser.role === 'PARENT')) {
       const cc = googleCodeToUse;
       invitationStore.incrementClassCodeUsage(cc.id);
@@ -1131,7 +1177,14 @@ export async function createApp(options: CreateAppOptions = {}) {
           actorEmail: cc.teacherName,
           section: cc.section,
         });
-        authStore.autoFulfillPendingParentRequestsForStudent(confirmedGoogleUser.id, cc.teacherId, cc.teacherName);
+        const matchedReqs = authStore.matchPendingParentRequestsForStudent(
+          confirmedGoogleUser.id,
+          cc.teacherId,
+          cc.teacherName
+        );
+        for (const reqItem of matchedReqs) {
+          notifyPartiesForPendingLinkRequest(reqItem);
+        }
       } else if (confirmedGoogleUser.role === 'PARENT') {
         authStore.assignTeacherToParent(confirmedGoogleUser.id, cc.teacherId, cc.section, cc.teacherName);
         authStore.updateUserStatus(confirmedGoogleUser.id, 'ACTIVE', cc.teacherName);
@@ -1154,6 +1207,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     // Sync permanent profile in Cloud Firestore using caller's verified ID token (strictly under firestore.rules)
     const fsGoogleSync = await upsertFirestoreUserProfile(idToken, {
       uid: verifiedToken.uid,
+      username: userRecord.username,
       name: userRecord.name,
       email: verifiedToken.email,
       photoURL: userRecord.photoURL || verifiedToken.photoURL,
@@ -1429,6 +1483,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     if (verifiedToken.emailVerified) {
       const fsSync = await upsertFirestoreUserProfile(idToken, {
         uid: verifiedToken.uid,
+        username: userRecord.username,
         name: userRecord.name,
         email: verifiedToken.email,
         photoURL: userRecord.photoURL,
@@ -1443,6 +1498,17 @@ export async function createApp(options: CreateAppOptions = {}) {
           `[Auth] Could not sync /users/${verifiedToken.uid} to Firestore (${fsSync.status || 'network'}): ${fsSync.reason || 'unknown'}`
         );
       }
+    }
+
+    // Ensure every Teacher has ONE permanent, locked class code (never regenerated)
+    if (userRecord.role === 'TEACHER') {
+      invitationStore.getOrCreatePermanentClassCode({
+        teacherId: userRecord.id,
+        teacherUid: verifiedToken.uid,
+        teacherName: userRecord.name,
+        grade: userRecord.grade || 'Class 5',
+        section: userRecord.section || 'A',
+      });
     }
 
     // Create initial StudentStateRecord for new students
@@ -1462,17 +1528,20 @@ export async function createApp(options: CreateAppOptions = {}) {
       persistAppData();
     }
 
-    // Track common class code usage & automatically link student, parent, and child
+    // Track common class code usage & queue teacher-approved parent–child requests (NO auto-linking)
     if (matchedClassCode) {
       if (result.isNew) {
         invitationStore.incrementClassCodeUsage(matchedClassCode.id);
       }
       if (userRecord.role === 'STUDENT') {
-        authStore.autoFulfillPendingParentRequestsForStudent(
+        const matchedReqs = authStore.matchPendingParentRequestsForStudent(
           userRecord.id,
           matchedClassCode.teacherId,
           matchedClassCode.teacherName
         );
+        for (const reqItem of matchedReqs) {
+          notifyPartiesForPendingLinkRequest(reqItem);
+        }
       } else if (userRecord.role === 'PARENT' && childIdentifier) {
         const tryRes = authStore.tryLinkParentWithChildByIdentifier({
           parentId: userRecord.id,
@@ -1600,6 +1669,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     // Keep permanent Cloud Firestore /users/{uid} record in sync (preserves exact ACTIVE/PENDING status)
     const fsLoginSync = await upsertFirestoreUserProfile(idToken, {
       uid: verifiedToken.uid,
+      username: userRecord.username,
       name: userRecord.name,
       email: verifiedToken.email,
       photoURL: userRecord.photoURL,
@@ -2147,6 +2217,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     const linkedParents = authStore.getParentsForStudent(stuUser.id).map((p) => ({
       id: p.id,
       firebaseUid: p.firebaseUid || null,
+      username: p.username || null,
       name: p.name,
       email: p.email,
       status: p.status,
@@ -2162,6 +2233,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     return {
       id: stuUser.id,
       firebaseUid: stuUser.firebaseUid || null,
+      username: stuUser.username || null,
       name: stuUser.name,
       email: stuUser.email,
       photoURL: stuUser.photoURL || null,
@@ -2387,20 +2459,21 @@ export async function createApp(options: CreateAppOptions = {}) {
     });
   });
 
-  // Submit a teacher-approved child link request (NO instant linking by email)
+  // Submit a teacher-approved child link request (NO instant linking by email or username)
   app.post('/api/parent/link-child', requireRole('PARENT'), (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
     const identifier = String(req.body?.studentEmail || req.body?.studentEmailOrId || '').trim();
-    const result = authStore.createParentLinkRequest(req.authUser!.id, identifier);
-    if (result.error) return res.status(400).json({ error: result.error });
+    const result = authStore.createParentLinkRequest(caller.id, identifier, caller.assignedTeacherId);
+    if (result.error) return res.status(result.statusCode || 400).json({ error: result.error });
     if (result.request) {
       notifyPartiesForPendingLinkRequest(result.request);
     }
-    // Always return a generic non-enumerating confirmation message
     return res.status(202).json({
       success: true,
       pendingApproval: true,
-      message:
-        'Your request to link this child account has been sent to the Class Teacher for verification and approval.',
+      message: result.alreadyPending
+        ? 'Your link request for this child is already pending Class Teacher verification and approval.'
+        : 'Your request to link this child account has been sent to the Class Teacher for verification and approval.',
     });
   });
 
@@ -2414,7 +2487,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     for (const lr of pendingReqs) {
       const currentTeacherId = lr.matchedStudentId
         ? authStore.getTeacherForStudent(lr.matchedStudentId)?.id || lr.matchedStudentTeacherId
-        : lr.matchedStudentTeacherId;
+        : lr.requestedTeacherId || lr.matchedStudentTeacherId;
       const targetsStudent = caller.role === 'STUDENT' && lr.matchedStudentId === caller.id;
       const targetsAssignedTeacher =
         caller.role === 'TEACHER' &&
@@ -2471,7 +2544,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     }
     const assignedIds = new Set(authStore.getAssignedStudentIdsForTeacher(caller.id));
     return res.json({
-      requests: allReqs.filter((r) => r.matchedStudentId && assignedIds.has(r.matchedStudentId)),
+      requests: allReqs.filter(
+        (r) =>
+          (r.matchedStudentId && assignedIds.has(r.matchedStudentId)) ||
+          (!r.matchedStudentId && r.requestedTeacherId === caller.id)
+      ),
     });
   });
 
@@ -2482,18 +2559,33 @@ export async function createApp(options: CreateAppOptions = {}) {
       const caller = req.authUser!;
       const existingReq = authStore.listAllLinkRequests().find((r) => r.id === req.params.id);
       if (!existingReq) return res.status(404).json({ error: 'Link request not found.' });
+      if (
+        !isAdminUser(caller) &&
+        existingReq.requestedTeacherId &&
+        existingReq.requestedTeacherId !== caller.id
+      ) {
+        return res.status(403).json({
+          error: 'Access denied. This link request belongs to another teacher’s class.',
+        });
+      }
       if (existingReq.matchedStudentId && !canTeacherAccessStudent(caller, existingReq.matchedStudentId)) {
         return res.status(403).json({
           error: 'Access denied. You can only approve parent links for students assigned to you.',
         });
       }
-      const result = authStore.approveLinkRequest(req.params.id, caller.email);
-      if (result.error) return res.status(400).json({ error: result.error });
+      const result = authStore.approveLinkRequest(
+        req.params.id,
+        caller.email,
+        caller.id,
+        isAdminUser(caller)
+      );
+      if (result.error) return res.status(result.statusCode || 400).json({ error: result.error });
       if (result.request) {
         notifyPartiesForLinkDecision(result.request, 'APPROVED', caller, result.student);
       }
       return res.json({
         success: true,
+        alreadyLinked: Boolean(result.alreadyLinked),
         request: result.request,
         parent: result.parent,
         student: result.student,
@@ -2508,6 +2600,15 @@ export async function createApp(options: CreateAppOptions = {}) {
       const caller = req.authUser!;
       const existingReq = authStore.listAllLinkRequests().find((r) => r.id === req.params.id);
       if (!existingReq) return res.status(404).json({ error: 'Link request not found.' });
+      if (
+        !isAdminUser(caller) &&
+        existingReq.requestedTeacherId &&
+        existingReq.requestedTeacherId !== caller.id
+      ) {
+        return res.status(403).json({
+          error: 'Access denied. This link request belongs to another teacher’s class.',
+        });
+      }
       if (existingReq.matchedStudentId && !canTeacherAccessStudent(caller, existingReq.matchedStudentId)) {
         return res.status(403).json({
           error: 'Access denied. You can only manage parent links for students assigned to you.',
@@ -3034,11 +3135,17 @@ export async function createApp(options: CreateAppOptions = {}) {
   );
 
   // ==========================================
-  // Teacher Single Common Class Registration Code
+  // Teacher Single Permanent Locked Class Registration Code
   // ==========================================
   app.get('/api/teacher/class-code', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
     const caller = req.authUser!;
-    const classCode = invitationStore.getClassCodeForTeacher(caller.id);
+    const classCode = invitationStore.getOrCreatePermanentClassCode({
+      teacherId: caller.id,
+      teacherUid: caller.firebaseUid,
+      teacherName: caller.name,
+      grade: caller.grade || 'Class 5',
+      section: caller.section || 'A',
+    });
     const assignedStudents = authStore.getAssignedStudentsForTeacher(caller.id);
     const registeredParentsCount = authStore
       .listUsers()
@@ -3048,7 +3155,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           (u.assignedTeacherId === caller.id || (u.linkedTeacherIds || []).includes(caller.id))
       ).length;
     return res.json({
-      classCode,
+      classCode: { ...classCode, isLocked: true },
       registeredStudentsCount: assignedStudents.length,
       registeredParentsCount,
     });
@@ -3076,7 +3183,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     if (result.error || !result.classCode) {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Could not save class registration code.' });
     }
-    return res.json({ success: true, classCode: result.classCode });
+    return res.json({ success: true, classCode: { ...result.classCode, isLocked: true } });
   });
 
   app.post('/api/teacher/class-code/status', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
@@ -3086,7 +3193,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     if (result.error || !result.classCode) {
       return res.status(result.statusCode || 400).json({ error: result.error || 'Could not update class code status.' });
     }
-    return res.json({ success: true, classCode: result.classCode });
+    return res.json({ success: true, classCode: { ...result.classCode, isLocked: true } });
   });
 
   // Legacy individual invitation routes (individual code creation is disabled in favor of one common class code per teacher)
@@ -3741,6 +3848,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       .filter((p): p is NonNullable<typeof p> => Boolean(p && p.role === 'PARENT'))
       .map((p) => ({
         id: p.id,
+        username: p.username || null,
         name: p.name,
         email: p.email,
         status: p.status,
@@ -3774,6 +3882,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         return {
           id: s.id,
           uid: s.firebaseUid || null,
+          username: s.username || null,
           name: s.name,
           email: s.email,
           grade: s.grade || null,
@@ -3824,7 +3933,13 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Read-only profile relationship summary for the authenticated Class Teacher (strictly assigned students only)
   app.get('/api/teacher/my-profile-details', requireRole('TEACHER'), (req: AuthedRequest, res: Response) => {
     const teacher = authStore.getUserById(req.authUser!.id) || req.authUser!;
-    const classCode = invitationStore.getClassCodeForTeacher(teacher.id);
+    const classCode = invitationStore.getOrCreatePermanentClassCode({
+      teacherId: teacher.id,
+      teacherUid: teacher.firebaseUid,
+      teacherName: teacher.name,
+      grade: teacher.grade || 'Class 5',
+      section: teacher.section || 'A',
+    });
     const assignedStudentUsers = authStore.getAssignedStudentsForTeacher(teacher.id);
     const assignedStudentIds = new Set(assignedStudentUsers.map((s) => s.id));
     const allUsers = authStore.listUsers();
@@ -3835,12 +3950,14 @@ export async function createApp(options: CreateAppOptions = {}) {
         .filter((u) => u.role === 'PARENT' && (parentIds.has(u.id) || u.linkedStudentIds.includes(s.id)))
         .map((p) => ({
           id: p.id,
+          username: p.username || null,
           name: p.name,
           email: p.email,
         }));
       return {
         id: s.id,
         uid: s.firebaseUid || null,
+        username: s.username || null,
         name: s.name,
         email: s.email,
         grade: s.grade || null,
@@ -3877,6 +3994,7 @@ export async function createApp(options: CreateAppOptions = {}) {
             grade: classCode.grade,
             section: classCode.section,
             isActive: Boolean(classCode.isActive),
+            isLocked: true,
           }
         : null,
       assignedStudents,

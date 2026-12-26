@@ -17,6 +17,12 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_-]+$"
         },
+        "username": {
+          "type": "string",
+          "description": "Auto-generated readable unique username derived from email prefix",
+          "maxLength": 30,
+          "pattern": "^[a-z0-9._-]{3,30}$"
+        },
         "teacherUid": {
           "type": "string",
           "description": "Assigned teacher Firebase Auth UID (admin-managed only; immutable by student/parent)",
@@ -454,6 +460,12 @@
         "name": {
           "type": "string",
           "maxLength": 100
+        },
+        "username": {
+          "type": "string",
+          "description": "Auto-generated readable unique username derived from email prefix",
+          "maxLength": 30,
+          "pattern": "^[a-z0-9._-]{3,30}$"
         },
         "email": {
           "type": "string",
@@ -908,6 +920,12 @@
           "type": "string",
           "maxLength": 100
         },
+        "username": {
+          "type": "string",
+          "description": "Auto-generated readable unique username derived from email prefix",
+          "maxLength": 30,
+          "pattern": "^[a-z0-9._-]{3,30}$"
+        },
         "email": {
           "type": "string",
           "maxLength": 160
@@ -1000,6 +1018,12 @@
           "type": "string",
           "maxLength": 100
         },
+        "username": {
+          "type": "string",
+          "description": "Auto-generated readable unique username derived from email prefix",
+          "maxLength": 30,
+          "pattern": "^[a-z0-9._-]{3,30}$"
+        },
         "email": {
           "type": "string",
           "maxLength": 160
@@ -1063,6 +1087,70 @@
         "lastLoginAt",
         "updatedAt"
       ]
+    },
+    "TeacherClassCode": {
+      "title": "TeacherClassCode",
+      "description": "Permanent, locked class registration code owned by a single Class Teacher UID. Code string is immutable once created.",
+      "type": "object",
+      "properties": {
+        "teacherUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9-]{4,32}$"
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["Class 3", "Class 4", "Class 5"]
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "usageCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "teacherUid",
+        "teacherId",
+        "teacherName",
+        "code",
+        "grade",
+        "section",
+        "isActive",
+        "isLocked",
+        "usageCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1077,6 +1165,10 @@
     "/teacherProfiles/{teacherUid}": {
       "schema": { "$ref": "#/entities/TeacherProfile" },
       "description": "Dedicated Class Teacher profile keyed 1:1 to Firebase Auth UID (strictly isolated to owner and admin)."
+    },
+    "/teacherClassCodes/{teacherUid}": {
+      "schema": { "$ref": "#/entities/TeacherClassCode" },
+      "description": "Permanent locked class registration code mapped 1:1 to Class Teacher Firebase Auth UID."
     },
     "/studyActivities/{activityId}": {
       "schema": { "$ref": "#/entities/StudyActivity" },

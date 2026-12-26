@@ -112,6 +112,7 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
   const mergedChildren: Array<{
     key: string;
     name: string;
+    username?: string | null;
     email?: string | null;
     grade?: string | null;
     section?: string | null;
@@ -128,6 +129,7 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
     mergedChildren.push({
       key,
       name: bundle.profile?.name || bundle.link.studentName,
+      username: bundle.profile?.username || null,
       grade: bundle.profile?.grade || bundle.link.grade || null,
       section: bundle.profile?.section || bundle.link.section || null,
       teacherName: bundle.profile?.teacherName || bundle.link.teacherName || null,
@@ -138,11 +140,20 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
   (apiDetails?.linkedChildren || []).forEach((child) => {
     const keyByUid = child.uid ? child.uid.toLowerCase() : '';
     const keyById = child.id.toLowerCase();
-    if ((keyByUid && seenChildKeys.has(keyByUid)) || seenChildKeys.has(keyById)) return;
+    if ((keyByUid && seenChildKeys.has(keyByUid)) || seenChildKeys.has(keyById)) {
+      // Backfill username/email if live Firestore bundle didn't include them yet
+      const existing = mergedChildren.find((c) => c.key === keyByUid || c.key === keyById);
+      if (existing) {
+        if (!existing.username && child.username) existing.username = child.username;
+        if (!existing.email && child.email) existing.email = child.email;
+      }
+      return;
+    }
     seenChildKeys.add(keyByUid || keyById);
     mergedChildren.push({
       key: keyByUid || keyById,
       name: child.name,
+      username: child.username || null,
       email: child.email,
       grade: child.grade,
       section: child.section,
@@ -267,7 +278,15 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
       >
         <DetailRow label="Full Name" value={resolvedName} />
         <DetailRow label="Email Address" value={resolvedEmail} />
-        <DetailRow label="Username" value={apiDetails?.username || authUser.username || null} />
+        <DetailRow
+          label="Username"
+          value={
+            apiDetails?.username || fsParentProfile?.username || fsUser?.username || authUser.username
+              ? `@${apiDetails?.username || fsParentProfile?.username || fsUser?.username || authUser.username}`
+              : null
+          }
+          mono
+        />
         <DetailRow label="Phone Number" value={resolvedPhone || null} />
         <DetailRow label="Preferred Language" value={resolvedLanguage} />
         <DetailRow label="Profile Photo">
@@ -376,6 +395,11 @@ export const ParentProfileView: React.FC<ParentProfileViewProps> = ({
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-900 truncate">
                       {formatTextOrNotProvided(child.name)}
+                      {child.username ? (
+                        <span className="ml-1.5 text-xs font-semibold text-indigo-600">
+                          @{child.username}
+                        </span>
+                      ) : null}
                     </p>
                     <p className="text-xs text-slate-500">
                       Class: {formatTextOrNotProvided(child.grade)} • Section:{' '}

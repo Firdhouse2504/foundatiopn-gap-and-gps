@@ -95,7 +95,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
 
   const [name, setName] = useState('');
-  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -224,7 +223,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
           const regRes = await authService.registerWithFirebase({
             idToken,
             name: name.trim(),
-            username: username.trim() || undefined,
             role: selectedRole,
             language,
             inviteCode:
@@ -251,6 +249,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           current,
           {
             name: res.user.name,
+            username: res.user.username,
             role: res.user.role,
             status: res.user.status,
             photoURL: res.user.photoURL,
@@ -318,6 +317,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           fbUser,
           {
             name: res.user.name,
+            username: res.user.username,
             role: res.user.role,
             status: res.user.status,
             photoURL: res.user.photoURL,
@@ -602,6 +602,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               fbUser,
               {
                 name: res.user.name,
+                username: res.user.username,
                 role: res.user.role,
                 status: res.user.status,
                 photoURL: res.user.photoURL,
@@ -689,7 +690,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
           // Email/Password isn't enabled in Firebase Console yet — register securely via the app's backend auth store
           const fallbackRes = await authService.register({
             name: name.trim(),
-            username: username.trim() || undefined,
             email: email.trim(),
             password,
             role: selectedRole,
@@ -726,7 +726,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
       const res = await authService.registerWithFirebase({
         idToken,
         name: name.trim(),
-        username: username.trim() || undefined,
         role: selectedRole,
         language,
         inviteCode: requiresInviteCode ? inviteCode.trim() || undefined : undefined,
@@ -762,6 +761,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           fbUser,
           {
             name: res.user.name,
+            username: res.user.username,
             role: res.user.role,
             status: res.user.status,
             photoURL: res.user.photoURL,
@@ -1050,9 +1050,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   )}
 
                   {selectedRole === 'PARENT' && (
-                    <div className="pt-2 border-t border-indigo-200/70">
-                      <label className="block text-[11px] font-black text-indigo-900 uppercase tracking-wider mb-1">
-                        Child&apos;s Email or Username <span className="normal-case font-semibold text-indigo-700">(to link automatically)</span>
+                    <div className="pt-2 border-t border-indigo-200/70 space-y-1">
+                      <label className="block text-[11px] font-black text-indigo-900 uppercase tracking-wider">
+                        Child&apos;s Email or Username{' '}
+                        <span className="normal-case font-semibold text-indigo-700">
+                          (verified by Class Teacher)
+                        </span>
                       </label>
                       <input
                         type="text"
@@ -1061,38 +1064,30 @@ export const AuthView: React.FC<AuthViewProps> = ({
                         placeholder="Enter your child’s email or username"
                         className="w-full px-3.5 py-2.5 bg-white border-2 border-indigo-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-indigo-500"
                       />
+                      <p className="text-[11px] text-indigo-800/80 font-medium">
+                        Your child’s progress stays protected until the Class Teacher approves this link. If your child hasn’t joined yet, your request is saved automatically.
+                      </p>
                     </div>
                   )}
                 </div>
               )}
 
               {(mode === 'REGISTER' || mode === 'BOOTSTRAP') && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                      Full Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Enter full name"
-                      className={`w-full px-4 py-3 bg-[#f8f9ff] border-2 border-[#dbe9ff] rounded-2xl text-sm font-semibold text-slate-900 focus:outline-none ${meta.ring}`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                      Username <span className="text-slate-400 normal-case">(optional)</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="e.g., aarav5a"
-                      className={`w-full px-4 py-3 bg-[#f8f9ff] border-2 border-[#dbe9ff] rounded-2xl text-sm font-semibold text-slate-900 focus:outline-none ${meta.ring}`}
-                    />
-                  </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Enter full name"
+                    className={`w-full px-4 py-3 bg-[#f8f9ff] border-2 border-[#dbe9ff] rounded-2xl text-sm font-semibold text-slate-900 focus:outline-none ${meta.ring}`}
+                  />
+                  <p className="text-[11px] text-slate-500 font-medium mt-1.5">
+                    Your unique readable username is generated automatically from your email address (no manual ID needed).
+                  </p>
                 </div>
               )}
 

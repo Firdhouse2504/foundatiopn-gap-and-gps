@@ -133,6 +133,7 @@ export interface TeacherClassCode {
   grade: 'Class 3' | 'Class 4' | 'Class 5';
   section: string;
   isActive: boolean;
+  isLocked?: boolean;
   usageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -470,7 +471,7 @@ class AuthService {
     grade: 'Class 3' | 'Class 4' | 'Class 5';
     section: string | null;
     assignedTeacher: { id: string | null; uid: string | null; name: string } | null;
-    linkedParents: Array<{ id: string; name: string; email: string; status: string }>;
+    linkedParents: Array<{ id: string; username?: string | null; name: string; email: string; status: string }>;
   }> {
     const res = await authFetch('/api/student/my-profile-details');
     if (!res.ok) throw new Error(res.data?.error || 'Could not load student profile details.');
@@ -488,6 +489,7 @@ class AuthService {
     linkedChildren: Array<{
       id: string;
       uid: string | null;
+      username?: string | null;
       name: string;
       email: string;
       grade: string | null;
@@ -512,16 +514,17 @@ class AuthService {
     isAdmin: boolean;
     grade: string | null;
     section: string | null;
-    classCode: { code: string; grade: string; section: string; isActive: boolean } | null;
+    classCode: { code: string; grade: string; section: string; isActive: boolean; isLocked?: boolean } | null;
     assignedStudents: Array<{
       id: string;
       uid: string | null;
+      username?: string | null;
       name: string;
       email: string;
       grade: string | null;
       section: string | null;
       status: string;
-      parents: Array<{ id: string; name: string; email: string }>;
+      parents: Array<{ id: string; username?: string | null; name: string; email: string }>;
     }>;
     linkedParentsCount: number;
   }> {

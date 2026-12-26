@@ -202,7 +202,15 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
       >
         <DetailRow label="Full Name" value={resolvedName} />
         <DetailRow label="Email Address" value={resolvedEmail} />
-        <DetailRow label="Username" value={apiDetails?.username || authUser.username || null} />
+        <DetailRow
+          label="Username"
+          value={
+            apiDetails?.username || fsTeacherProfile?.username || fsUser?.username || authUser.username
+              ? `@${apiDetails?.username || fsTeacherProfile?.username || fsUser?.username || authUser.username}`
+              : null
+          }
+          mono
+        />
         <DetailRow label="Phone Number" value={resolvedPhone || null} />
         <DetailRow label="Preferred Language" value={resolvedLanguage} />
         <DetailRow label="Profile Photo">
@@ -241,7 +249,11 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
                     : 'bg-slate-100 text-slate-600 border-slate-200'
                 }`}
               >
-                {apiDetails.classCode.isActive ? 'Active' : 'Inactive'}
+                {apiDetails.classCode.isActive ? 'Active' : 'Signups Paused'}
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                <span className="material-symbols-outlined text-[12px]">lock</span>
+                <span>Permanent &amp; Locked</span>
               </span>
             </div>
           ) : (
@@ -332,6 +344,11 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-900 truncate">
                       {formatTextOrNotProvided(stu.name)}
+                      {stu.username ? (
+                        <span className="ml-1.5 text-xs font-semibold text-indigo-600">
+                          @{stu.username}
+                        </span>
+                      ) : null}
                     </p>
                     <p className="text-xs text-slate-500">
                       Class: {formatTextOrNotProvided(stu.grade)} • Section:{' '}
@@ -340,7 +357,9 @@ export const TeacherProfileView: React.FC<TeacherProfileViewProps> = ({
                     <p className="text-[11px] text-slate-400 mt-0.5">
                       Parent(s):{' '}
                       {stu.parents && stu.parents.length > 0
-                        ? stu.parents.map((p) => p.name).join(', ')
+                        ? stu.parents
+                            .map((p) => (p.username ? `${p.name} (@${p.username})` : p.name))
+                            .join(', ')
                         : NOT_PROVIDED}
                     </p>
                   </div>

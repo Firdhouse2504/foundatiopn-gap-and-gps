@@ -12,10 +12,13 @@ import { soundService } from '../services/soundService';
 interface LinkRequestRow {
   id: string;
   parentId: string;
+  parentUsername?: string;
   parentName: string;
   parentEmail: string;
+  requestedTeacherName?: string;
   requestedStudentIdentifier: string;
   matchedStudentId?: string;
+  matchedStudentUsername?: string;
   matchedStudentName?: string;
   matchedStudentGrade?: string;
   matchedStudentSection?: string;
@@ -443,6 +446,9 @@ export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanel
                 <div className="space-y-0.5">
                   <p className="text-sm font-bold text-slate-900">
                     {req.parentName}{' '}
+                    {req.parentUsername ? (
+                      <span className="text-xs font-semibold text-indigo-700">@{req.parentUsername} </span>
+                    ) : null}
                     <span className="text-xs font-normal text-slate-500">({req.parentEmail})</span>
                   </p>
                   <p className="text-xs text-slate-600">
@@ -452,13 +458,17 @@ export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanel
                     <p className="text-xs font-semibold text-emerald-700 flex items-center gap-1">
                       <span className="material-symbols-outlined text-sm">verified</span>
                       <span>
-                        Matched: {req.matchedStudentName} ({req.matchedStudentGrade || 'Class 5'})
+                        Matched: {req.matchedStudentName}
+                        {req.matchedStudentUsername ? ` (@${req.matchedStudentUsername})` : ''} (
+                        {req.matchedStudentGrade || 'Class 5'})
                       </span>
                     </p>
                   ) : (
                     <p className="text-xs font-semibold text-amber-800 flex items-center gap-1">
-                      <span className="material-symbols-outlined text-sm">warning</span>
-                      <span>No matching student account found for this identifier</span>
+                      <span className="material-symbols-outlined text-sm">schedule</span>
+                      <span>
+                        Awaiting Child Registration — once the child joins with your class code, Approve will unlock.
+                      </span>
                     </p>
                   )}
                 </div>
@@ -742,7 +752,14 @@ export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanel
               <tbody className="divide-y divide-slate-100">
                 {users.map((u) => (
                   <tr key={u.id}>
-                    <td className="py-3 pr-3 font-bold text-slate-900 whitespace-nowrap">{u.name}</td>
+                    <td className="py-3 pr-3 font-bold text-slate-900 whitespace-nowrap">
+                      {u.name}
+                      {u.username ? (
+                        <span className="ml-1.5 text-[11px] font-semibold text-indigo-600">
+                          @{u.username}
+                        </span>
+                      ) : null}
+                    </td>
                     <td className="py-3 pr-3 text-slate-600">{u.email}</td>
                     <td className="py-3 pr-3">
                       <span

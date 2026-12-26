@@ -3,6 +3,7 @@ import path from 'path';
 
 export interface FirestoreUserProfile {
   uid: string;
+  username?: string;
   name: string;
   email: string;
   phone?: string;
@@ -97,8 +98,13 @@ function parseFirestoreUserDocument(doc: any, expectedUid: string): FirestoreUse
   const safePhoto =
     photoURL && photoURL.startsWith('https://') ? photoURL.slice(0, 512) : undefined;
 
+  const rawUsername = getStringField(fields, 'username');
+  const safeUsername =
+    rawUsername && /^[a-z0-9._-]{3,30}$/.test(rawUsername) ? rawUsername : undefined;
+
   return {
     uid,
+    username: safeUsername,
     name: name.slice(0, 100),
     email: email.slice(0, 160),
     phone: getStringField(fields, 'phone'),
@@ -214,6 +220,7 @@ export async function upsertFirestoreUserProfile(
   idToken: string,
   profile: {
     uid: string;
+    username?: string;
     name: string;
     email: string;
     phone?: string;
@@ -243,6 +250,8 @@ export async function upsertFirestoreUserProfile(
     profile.photoURL && profile.photoURL.startsWith('https://')
       ? profile.photoURL.slice(0, 512)
       : '';
+  const rawProfileUsername = typeof profile.username === 'string' ? profile.username.trim().toLowerCase() : '';
+  const safeUsername = /^[a-z0-9._-]{3,30}$/.test(rawProfileUsername) ? rawProfileUsername : undefined;
 
   const existing = await fetchFirestoreUserProfile(idToken, profile.uid);
 
@@ -263,6 +272,10 @@ export async function upsertFirestoreUserProfile(
         emailVerified: { booleanValue: Boolean(profile.emailVerified) },
       };
       const fieldPaths = ['name', 'authProvider', 'loginStatus', 'emailVerified'];
+      if (!existing.username && safeUsername) {
+        updateFields.username = { stringValue: safeUsername };
+        fieldPaths.push('username');
+      }
       if (safePhoto) {
         updateFields.photoURL = { stringValue: safePhoto };
         fieldPaths.push('photoURL');
@@ -314,6 +327,9 @@ export async function upsertFirestoreUserProfile(
       };
       if (safePhoneCreate) {
         createFields.phone = { stringValue: safePhoneCreate };
+      }
+      if (safeUsername) {
+        createFields.username = { stringValue: safeUsername };
       }
       writes = [
         {

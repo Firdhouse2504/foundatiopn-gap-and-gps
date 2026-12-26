@@ -284,6 +284,7 @@ export default function App() {
               activeFbUser,
               {
                 name: normalizedUser.name,
+                username: normalizedUser.username,
                 role: normalizedUser.role,
                 status: normalizedUser.status,
                 photoURL: normalizedUser.photoURL,
@@ -501,6 +502,7 @@ export default function App() {
         activeFbUser,
         {
           name: normalizedUser.name,
+          username: normalizedUser.username,
           role: normalizedUser.role,
           status: normalizedUser.status,
           photoURL: normalizedUser.photoURL,

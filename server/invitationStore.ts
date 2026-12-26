@@ -692,6 +692,58 @@ class InvitationStore {
     return this.db.teacherCodes.find((c) => c.teacherId === teacherId) || null;
   }
 
+  /**
+   * Automatically creates ONE unique permanent class code for a teacher if none exists yet.
+   * NEVER replaces, regenerates, or mutates an existing code string.
+   */
+  public getOrCreatePermanentClassCode(params: {
+    teacherId: string;
+    teacherUid?: string;
+    teacherName: string;
+    grade?: 'Class 3' | 'Class 4' | 'Class 5';
+    section?: string;
+  }): TeacherClassCodeRecord {
+    const existing = this.getClassCodeForTeacher(params.teacherId);
+    if (existing) {
+      let dirty = false;
+      if (params.teacherUid && !existing.teacherUid) {
+        existing.teacherUid = params.teacherUid;
+        dirty = true;
+      }
+      if (params.teacherName && existing.teacherName !== params.teacherName.trim().slice(0, 100)) {
+        existing.teacherName = params.teacherName.trim().slice(0, 100);
+        dirty = true;
+      }
+      if (dirty) {
+        existing.updatedAt = new Date().toISOString();
+        this.persist();
+      }
+      return existing;
+    }
+
+    const grade = cleanGrade(params.grade);
+    const section = cleanSection(params.section);
+    const code = this.generateUniqueClassCode(grade, section);
+    const nowIso = new Date().toISOString();
+    const record: TeacherClassCodeRecord = {
+      id: `cls-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      teacherId: params.teacherId,
+      teacherUid: params.teacherUid,
+      teacherName: (params.teacherName || 'Class Teacher').trim().slice(0, 100),
+      code,
+      codeHash: hashInviteCode(code),
+      grade,
+      section,
+      isActive: true,
+      usageCount: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.db.teacherCodes.unshift(record);
+    this.persist();
+    return record;
+  }
+
   public setTeacherClassCode(params: {
     teacherId: string;
     teacherUid?: string;
@@ -706,10 +758,34 @@ class InvitationStore {
     const existing = this.getClassCodeForTeacher(params.teacherId);
     const cleanedCustom = normalizeCode(params.customCode);
 
+    // PERMANENT LOCK: Once a teacher's class code is created, its code string can NEVER be replaced or regenerated.
+    if (existing) {
+      if (params.regenerate) {
+        return {
+          error: `Your permanent class code (${existing.code}) is locked and cannot be regenerated.`,
+          statusCode: 409,
+        };
+      }
+      if (cleanedCustom && cleanedCustom !== existing.code) {
+        return {
+          error: `Your permanent class code (${existing.code}) is locked and cannot be changed.`,
+          statusCode: 409,
+        };
+      }
+      const nowIso = new Date().toISOString();
+      existing.teacherUid = params.teacherUid || existing.teacherUid;
+      existing.teacherName = params.teacherName.trim().slice(0, 100);
+      existing.grade = grade;
+      existing.section = section;
+      existing.updatedAt = nowIso;
+      this.persist();
+      return { classCode: existing };
+    }
+
     let nextCode = '';
-    if (params.regenerate || (!cleanedCustom && !existing)) {
+    if (!cleanedCustom) {
       nextCode = this.generateUniqueClassCode(grade, section);
-    } else if (cleanedCustom) {
+    } else {
       if (!/^[A-Z0-9-]{4,32}$/.test(cleanedCustom)) {
         return {
           error: 'Class registration code must be 4–32 characters using letters, numbers, or hyphens.',
@@ -727,34 +803,16 @@ class InvitationStore {
         };
       }
       nextCode = cleanedCustom;
-    } else {
-      nextCode = existing!.code;
     }
 
     const nowIso = new Date().toISOString();
-    const nextHash = hashInviteCode(nextCode);
-
-    if (existing) {
-      existing.teacherUid = params.teacherUid || existing.teacherUid;
-      existing.teacherName = params.teacherName.trim().slice(0, 100);
-      existing.grade = grade;
-      existing.section = section;
-      existing.code = nextCode;
-      existing.codeHash = nextHash;
-      existing.isActive = true;
-      existing.deactivatedAt = undefined;
-      existing.updatedAt = nowIso;
-      this.persist();
-      return { classCode: existing };
-    }
-
     const record: TeacherClassCodeRecord = {
       id: `cls-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
       teacherId: params.teacherId,
       teacherUid: params.teacherUid,
       teacherName: params.teacherName.trim().slice(0, 100),
       code: nextCode,
-      codeHash: nextHash,
+      codeHash: hashInviteCode(nextCode),
       grade,
       section,
       isActive: true,

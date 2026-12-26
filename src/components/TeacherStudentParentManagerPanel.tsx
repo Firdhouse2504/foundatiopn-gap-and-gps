@@ -5,10 +5,12 @@ import {
   getTeacherSheetsToken,
   signInTeacherForSheets,
 } from '../services/teacherGoogleSheetsAuth';
-import { getGoogleAuthErrorMessage } from '../services/firebase';
+import { getGoogleAuthErrorMessage, getFirebaseUser } from '../services/firebase';
+import { firestoreService } from '../services/firestoreService';
 
 interface AssignedStudentRef {
   id: string;
+  username?: string | null;
   name: string;
   email?: string;
   grade: string;
@@ -16,7 +18,7 @@ interface AssignedStudentRef {
   registrationStatus?: string;
   emailVerified?: boolean;
   lastLoginAt?: string | null;
-  parents?: Array<{ id: string; name: string; email?: string }>;
+  parents?: Array<{ id: string; username?: string | null; name: string; email?: string }>;
 }
 
 interface TeacherStudentParentManagerPanelProps {
@@ -44,7 +46,6 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
 
   const [grade, setGrade] = useState<'Class 3' | 'Class 4' | 'Class 5'>('Class 5');
   const [section, setSection] = useState('A');
-  const [customCode, setCustomCode] = useState('');
   const [isEditing, setIsEditing] = useState(false);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -54,7 +55,7 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
   const [searchQuery, setSearchQuery] = useState('');
   const [isExportingSheet, setIsExportingSheet] = useState(false);
   const [exportStatus, setExportStatus] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'info' | 'error';
     message: string;
     url?: string;
   } | null>(null);
@@ -70,9 +71,7 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
       if (data.classCode) {
         setGrade(data.classCode.grade);
         setSection(data.classCode.section);
-        setCustomCode(data.classCode.code);
-      } else {
-        setIsEditing(true);
+        void firestoreService.syncTeacherClassCode(getFirebaseUser(), data.classCode);
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to load your class registration code.');
@@ -100,7 +99,7 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
   const handleShareClassCode = async () => {
     if (!classCode) return;
     const appUrl = window.location.origin;
-    const message = `Join ${classCode.teacherName}'s ${classCode.grade} (Section ${classCode.section}) on Foundation Gap!\n\nClass Registration Code: ${classCode.code}\nRegister at: ${appUrl}/register\n\nBoth Students and Parents use this same code. Parents can enter their child's email or username during signup to link automatically.`;
+    const message = `Join ${classCode.teacherName}'s ${classCode.grade} (Section ${classCode.section}) on Foundation Gap!\n\nPermanent Class Registration Code: ${classCode.code}\nRegister at: ${appUrl}/register\n\nBoth Students and Parents use this same code. Parents can enter their child's email or username during signup to request teacher-approved linking.`;
 
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
@@ -120,7 +119,7 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
     );
   };
 
-  const handleSaveClassCode = async (e: React.FormEvent) => {
+  const handleSaveClassMetadata = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -129,45 +128,18 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
       const saved = await authService.saveTeacherClassCode({
         grade,
         section: section.trim() || 'A',
-        customCode: customCode.trim() || undefined,
       });
       soundService.playSuccessChime();
       setClassCode(saved);
-      setCustomCode(saved.code);
       setIsEditing(false);
+      void firestoreService.syncTeacherClassCode(getFirebaseUser(), saved);
       setSuccessMsg(
-        `Class registration code saved: ${saved.code}. Both students and parents can use this code.`
+        `Updated class details (${saved.grade} • Section ${saved.section}). Your permanent class code ${saved.code} remains locked and unchanged.`
       );
       onRefreshDashboard();
     } catch (err: any) {
       soundService.playTryAgainSound();
-      setErrorMsg(err?.message || 'Could not save your class registration code.');
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleAutoGenerateNewCode = async () => {
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setIsSaving(true);
-    try {
-      const saved = await authService.saveTeacherClassCode({
-        grade,
-        section: section.trim() || 'A',
-        regenerate: true,
-      });
-      soundService.playSuccessChime();
-      setClassCode(saved);
-      setCustomCode(saved.code);
-      setIsEditing(false);
-      setSuccessMsg(
-        `Generated a new class registration code: ${saved.code}. The previous code no longer works.`
-      );
-      onRefreshDashboard();
-    } catch (err: any) {
-      soundService.playTryAgainSound();
-      setErrorMsg(err?.message || 'Could not generate a new class registration code.');
+      setErrorMsg(err?.message || 'Could not update class details.');
     } finally {
       setIsSaving(false);
     }
@@ -182,10 +154,11 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
       const updated = await authService.setTeacherClassCodeActive(!classCode.isActive);
       soundService.playTapSound();
       setClassCode(updated);
+      void firestoreService.syncTeacherClassCode(getFirebaseUser(), updated);
       setSuccessMsg(
         updated.isActive
-          ? `Class code ${updated.code} is active again.`
-          : `Class code ${updated.code} has been deactivated. New registrations are paused.`
+          ? `Signups resumed for permanent class code ${updated.code}.`
+          : `New signups paused for permanent class code ${updated.code}. Your code stays locked and existing families stay linked.`
       );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not update code status.');
@@ -249,9 +222,13 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
   const filteredStudents = assignedStudents.filter((s) => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
-    const parentText = (s.parents || []).map((p) => `${p.name} ${p.email || ''}`).join(' ').toLowerCase();
+    const parentText = (s.parents || [])
+      .map((p) => `${p.name} ${p.username || ''} ${p.email || ''}`)
+      .join(' ')
+      .toLowerCase();
     return (
       s.name.toLowerCase().includes(q) ||
+      (s.username || '').toLowerCase().includes(q) ||
       (s.email || '').toLowerCase().includes(q) ||
       s.grade.toLowerCase().includes(q) ||
       (s.section || '').toLowerCase().includes(q) ||
@@ -269,7 +246,7 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
             <span>Class Registration Code &amp; Student List</span>
           </h2>
           <p className="text-xs font-medium text-slate-500 mt-1">
-            Share one common registration code with all students and parents in your class or section. Everyone using it links automatically to your account.
+            Each Class Teacher has one unique, permanently locked class code for students and parents. Parent–child links always require your approval.
           </p>
         </div>
 
@@ -348,7 +325,11 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                           : 'bg-rose-50 text-rose-700 border-rose-200'
                       }`}
                     >
-                      {classCode.isActive ? 'Active' : 'Deactivated'}
+                      {classCode.isActive ? 'Active' : 'Signups Paused'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">
+                      <span className="material-symbols-outlined text-[12px]">lock</span>
+                      <span>Permanent &amp; Locked</span>
                     </span>
                   </div>
                   <p className="font-mono text-2xl sm:text-3xl font-black tracking-wider text-slate-900 select-all">
@@ -368,7 +349,7 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                       void handleCopy(
                         'main-code',
                         classCode.code,
-                        `Copied class code ${classCode.code} to clipboard.`
+                        `Copied permanent class code ${classCode.code} to clipboard.`
                       )
                     }
                     className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-black rounded-xl cursor-pointer flex items-center gap-1.5"
@@ -395,7 +376,7 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                     }}
                     className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl cursor-pointer"
                   >
-                    {isEditing ? 'Cancel' : 'Change Code'}
+                    {isEditing ? 'Cancel' : 'Edit Class / Section'}
                   </button>
                   <button
                     type="button"
@@ -410,8 +391,8 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                     {isTogglingStatus
                       ? 'Updating...'
                       : classCode.isActive
-                      ? 'Deactivate'
-                      : 'Activate'}
+                      ? 'Pause Signups'
+                      : 'Resume Signups'}
                   </button>
                 </div>
               </div>
@@ -428,11 +409,11 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
               </div>
             )}
 
-            {/* Create or Change Common Class Code Form */}
-            {(!classCode || isEditing) && (
-              <form onSubmit={handleSaveClassCode} className="space-y-4 pt-1">
+            {/* Update Class / Section Metadata (Code itself is permanently locked) */}
+            {classCode && isEditing && (
+              <form onSubmit={handleSaveClassMetadata} className="space-y-4 pt-1">
                 <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">
-                  {classCode ? 'Update Your Common Class Code' : 'Create Your Common Class Registration Code'}
+                  Update Class / Section Details
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
@@ -465,15 +446,13 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-                      Class Code <span className="normal-case text-slate-400">(blank = auto-generate)</span>
+                      Permanent Class Code (Locked)
                     </label>
                     <input
                       type="text"
-                      maxLength={32}
-                      value={customCode}
-                      onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
-                      placeholder="e.g., CLASS5A-2026"
-                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-sm font-bold focus:outline-none focus:border-indigo-500"
+                      readOnly
+                      value={classCode.code}
+                      className="w-full px-3.5 py-2.5 bg-slate-100 border border-slate-200 rounded-xl font-mono text-sm font-bold text-slate-500 cursor-not-allowed"
                     />
                   </div>
                 </div>
@@ -483,22 +462,12 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                     disabled={isSaving}
                     className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl cursor-pointer disabled:opacity-60"
                   >
-                    {isSaving ? 'Saving...' : classCode ? 'Save New Code' : 'Create Class Code'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => void handleAutoGenerateNewCode()}
-                    className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
-                  >
-                    Auto-Generate Unique Code
+                    {isSaving ? 'Saving...' : 'Save Class Details'}
                   </button>
                 </div>
-                {classCode && (
-                  <p className="text-[11px] font-medium text-slate-500">
-                    Changing your code immediately replaces <strong>{classCode.code}</strong>. Already registered students and parents stay linked to you.
-                  </p>
-                )}
+                <p className="text-[11px] font-medium text-slate-500">
+                  Your permanent code <strong>{classCode.code}</strong> is locked so students and parents always stay linked to the right class. You can pause or resume new signups at any time.
+                </p>
               </form>
             )}
           </>
@@ -542,7 +511,14 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                   return (
                     <tr key={stu.id} className="hover:bg-slate-50/80">
                       <td className="py-3 pr-3">
-                        <p className="font-bold text-slate-900">{stu.name}</p>
+                        <p className="font-bold text-slate-900">
+                          {stu.name}
+                          {stu.username ? (
+                            <span className="ml-1.5 text-[11px] font-semibold text-indigo-600">
+                              @{stu.username}
+                            </span>
+                          ) : null}
+                        </p>
                         <p className="text-[11px] text-slate-500">{stu.email || '—'}</p>
                       </td>
                       <td className="py-3 pr-3 font-semibold text-slate-700">
@@ -555,6 +531,11 @@ export const TeacherStudentParentManagerPanel: React.FC<TeacherStudentParentMana
                             {stu.parents.map((p) => (
                               <p key={p.id} className="font-semibold text-slate-800">
                                 {p.name}
+                                {p.username ? (
+                                  <span className="ml-1 text-[11px] text-emerald-700 font-semibold">
+                                    @{p.username}
+                                  </span>
+                                ) : null}
                                 {p.email ? <span className="text-[11px] text-slate-500 font-normal"> ({p.email})</span> : null}
                               </p>
                             ))}

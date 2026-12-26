@@ -34,7 +34,7 @@ interface StudentDetailsPayload {
   grade: 'Class 3' | 'Class 4' | 'Class 5';
   section: string | null;
   assignedTeacher: { id: string | null; uid: string | null; name: string } | null;
-  linkedParents: Array<{ id: string; name: string; email: string; status: string }>;
+  linkedParents: Array<{ id: string; username?: string | null; name: string; email: string; status: string }>;
 }
 
 export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
@@ -102,13 +102,13 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
     null;
 
   // Merge linked parents from server + Firestore links without duplicating
-  const mergedParents: Array<{ key: string; name: string; email?: string; status?: string }> = [];
+  const mergedParents: Array<{ key: string; name: string; username?: string | null; email?: string; status?: string }> = [];
   const seenParentKeys = new Set<string>();
   (apiDetails?.linkedParents || []).forEach((p) => {
     const key = (p.email || p.id || p.name).toLowerCase();
     if (seenParentKeys.has(key)) return;
     seenParentKeys.add(key);
-    mergedParents.push({ key, name: p.name, email: p.email, status: p.status });
+    mergedParents.push({ key, name: p.name, username: p.username || null, email: p.email, status: p.status });
   });
   fsParentLinks.forEach((link) => {
     const key = (link.parentEmail || link.parentUid || link.parentName).toLowerCase();
@@ -236,7 +236,15 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
       >
         <DetailRow label="Full Name" value={resolvedName} />
         <DetailRow label="Email Address" value={resolvedEmail} />
-        <DetailRow label="Username" value={apiDetails?.username || authUser.username || null} />
+        <DetailRow
+          label="Username"
+          value={
+            apiDetails?.username || fsUser?.username || fsStudent?.username || authUser.username
+              ? `@${apiDetails?.username || fsUser?.username || fsStudent?.username || authUser.username}`
+              : null
+          }
+          mono
+        />
         <DetailRow label="Phone Number" value={resolvedPhone || null} />
         <DetailRow label="Preferred Language" value={resolvedLanguage} />
         <DetailRow label="Profile Photo">
@@ -341,6 +349,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-900 truncate">
                       {formatTextOrNotProvided(parent.name)}
+                      {parent.username ? (
+                        <span className="ml-1.5 text-xs font-semibold text-emerald-700">
+                          @{parent.username}
+                        </span>
+                      ) : null}
                     </p>
                     <p className="text-xs text-slate-500 truncate">
                       {formatTextOrNotProvided(parent.email)}
