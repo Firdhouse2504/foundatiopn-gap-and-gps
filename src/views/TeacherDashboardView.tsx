@@ -15,6 +15,7 @@ import {
   portalNotificationsService,
   PortalNotificationRecord,
   PortalRequestRecord,
+  mergePortalNotifications,
 } from '../services/portalNotificationsService';
 import { PortalNotificationsPanel } from '../components/PortalNotificationsPanel';
 import { TeacherRequestsPanel } from '../components/TeacherRequestsPanel';
@@ -201,8 +202,9 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   const [fbUid, setFbUid] = useState<string>(() =>
     auth.currentUser?.emailVerified ? auth.currentUser.uid : ''
   );
-  const [notifications, setNotifications] = useState<PortalNotificationRecord[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [firestoreNotifications, setFirestoreNotifications] = useState<PortalNotificationRecord[]>([]);
+  const [serverNotifications, setServerNotifications] = useState<PortalNotificationRecord[]>([]);
+  const [pendingLinkRequestsCount, setPendingLinkRequestsCount] = useState(0);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
   const [portalRequests, setPortalRequests] = useState<PortalRequestRecord[]>([]);
   const [requestsError, setRequestsError] = useState<string | null>(null);
@@ -219,6 +221,27 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   });
   const hasSyncedAdminLinksRef = useRef(false);
 
+  const { notifications, unreadCount } = useMemo(
+    () => mergePortalNotifications(firestoreNotifications, serverNotifications),
+    [firestoreNotifications, serverNotifications]
+  );
+
+  const loadServerAlerts = useCallback(async () => {
+    try {
+      const [notifRes, linkReqs] = await Promise.all([
+        authService.getMyNotifications(),
+        authService.getTeacherLinkRequests().catch(() => []),
+      ]);
+      setServerNotifications(notifRes.notifications);
+      const pendingCount = Array.isArray(linkReqs)
+        ? linkReqs.filter((r: any) => r?.status === 'PENDING').length
+        : 0;
+      setPendingLinkRequestsCount(pendingCount);
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
   useEffect(() => {
     const unsubAuth = auth.onAuthStateChanged((user) => {
       setFbUid(user?.emailVerified ? user.uid : '');
@@ -227,9 +250,17 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   }, []);
 
   useEffect(() => {
+    void loadServerAlerts();
+    const onFocus = () => void loadServerAlerts();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadServerAlerts]);
+
+  useEffect(() => {
     if (!fbUid) {
-      setNotifications([]);
-      setUnreadCount(0);
+      setFirestoreNotifications([]);
       setPortalRequests([]);
       setLiveClassroom({ students: [], activities: [], quizAttempts: [], parentLinks: [] });
       return;
@@ -238,8 +269,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     const unsubNotifs = portalNotificationsService.subscribeToNotifications(
       fbUid,
       (data) => {
-        setNotifications(data.notifications);
-        setUnreadCount(data.unreadCount);
+        setFirestoreNotifications(data.notifications);
       }
     );
     const unsubReqs = portalNotificationsService.subscribeToPortalRequests(
@@ -318,14 +348,17 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const data = await authService.getTeacherDashboard();
+      const [data] = await Promise.all([
+        authService.getTeacherDashboard(),
+        loadServerAlerts(),
+      ]);
       setDashboard(data as TeacherDashboardData);
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to load classroom data.');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [loadServerAlerts]);
 
   useEffect(() => {
     void loadDashboard();
@@ -572,7 +605,12 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
     { id: 'GAPS', label: 'Learning Gap Analysis', icon: 'analytics' },
     { id: 'CHEERS', label: 'Send Cheers', icon: 'celebration' },
     { id: 'LOGIN_ACTIVITY', label: 'Student Activity Monitoring', icon: 'monitoring' },
-    { id: 'ACCOUNTS', label: 'Account Management', icon: 'admin_panel_settings' },
+    {
+      id: 'ACCOUNTS',
+      label: 'Account Management',
+      icon: 'admin_panel_settings',
+      badge: pendingLinkRequestsCount || undefined,
+    },
   ];
 
   return (
@@ -647,13 +685,34 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
           unreadCount={unreadCount}
           accent="indigo"
           title="Classroom Notifications"
-          onMarkRead={(id) => portalNotificationsService.markNotificationRead(id)}
-          onMarkAllRead={() =>
-            portalNotificationsService.markAllNotificationsRead(
-              notifications.filter((n) => !n.isRead).map((n) => n.id)
-            )
-          }
+          onMarkRead={async (id) => {
+            const target = notifications.find((n) => n.id === id);
+            if (target?.source === 'SERVER') {
+              setServerNotifications((prev) =>
+                prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
+              );
+              await authService.markServerNotificationRead(id).catch(() => {});
+              return;
+            }
+            await portalNotificationsService.markNotificationRead(id).catch(() => {});
+          }}
+          onMarkAllRead={async () => {
+            const unreadFsIds = firestoreNotifications.filter((n) => !n.isRead).map((n) => n.id);
+            const hasUnreadServer = serverNotifications.some((n) => !n.isRead);
+            if (unreadFsIds.length > 0) {
+              await portalNotificationsService.markAllNotificationsRead(unreadFsIds).catch(() => {});
+            }
+            if (hasUnreadServer) {
+              setServerNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+              await authService.markAllServerNotificationsRead().catch(() => {});
+            }
+          }}
           onSelectNotification={(n) => {
+            if (n.relatedLinkRequestId) {
+              setActiveTab('ACCOUNTS');
+              setShowNotifPanel(false);
+              return;
+            }
             if (n.relatedRequestId) {
               setActiveTab('REQUESTS');
               setShowNotifPanel(false);
@@ -833,6 +892,35 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
               </button>
             </div>
           </div>
+
+          {pendingLinkRequestsCount > 0 && (
+            <div className="bg-amber-50 rounded-3xl border border-amber-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <span className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-xl">link</span>
+                </span>
+                <div>
+                  <h3 className="text-sm font-black text-amber-950">
+                    {pendingLinkRequestsCount} Pending Parent–Child Link Request{pendingLinkRequestsCount === 1 ? '' : 's'}
+                  </h3>
+                  <p className="text-xs text-amber-900 mt-0.5">
+                    A parent asked to connect with an assigned student. Review and approve or decline inside Account Management.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playTapSound();
+                  setActiveTab('ACCOUNTS');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer shrink-0 flex items-center gap-1.5 self-start sm:self-auto"
+              >
+                <span>Review Link Requests</span>
+                <span className="material-symbols-outlined text-base">arrow_forward</span>
+              </button>
+            </div>
+          )}
 
           {/* Empty State or Quick Actions Row */}
           {!isLoading && students.length === 0 ? (
@@ -1264,7 +1352,10 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
 
       {/* SECTION 5: ACCOUNT MANAGEMENT */}
       {activeTab === 'ACCOUNTS' && (
-        <TeacherAccountApprovalsPanel isAdmin={Boolean(authUser?.isAdmin)} />
+        <TeacherAccountApprovalsPanel
+          isAdmin={Boolean(authUser?.isAdmin)}
+          onLinkRequestsChanged={() => void loadServerAlerts()}
+        />
       )}
 
       {/* Individual Student Profile Modal */}

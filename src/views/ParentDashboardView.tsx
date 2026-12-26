@@ -8,6 +8,7 @@ import {
   portalNotificationsService,
   PortalNotificationRecord,
   PortalRequestRecord,
+  mergePortalNotifications,
 } from '../services/portalNotificationsService';
 import { PortalNotificationsPanel } from '../components/PortalNotificationsPanel';
 import { ParentMessagesPanel } from '../components/ParentMessagesPanel';
@@ -295,8 +296,8 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [fbUid, setFbUid] = useState<string>(() =>
     auth.currentUser?.emailVerified ? auth.currentUser.uid : ''
   );
-  const [notifications, setNotifications] = useState<PortalNotificationRecord[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [firestoreNotifications, setFirestoreNotifications] = useState<PortalNotificationRecord[]>([]);
+  const [serverNotifications, setServerNotifications] = useState<PortalNotificationRecord[]>([]);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
   const [portalRequests, setPortalRequests] = useState<PortalRequestRecord[]>([]);
   const [requestsError, setRequestsError] = useState<string | null>(null);
@@ -308,6 +309,20 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   const [linkNotice, setLinkNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSubmittingLink, setIsSubmittingLink] = useState(false);
 
+  const { notifications, unreadCount } = useMemo(
+    () => mergePortalNotifications(firestoreNotifications, serverNotifications),
+    [firestoreNotifications, serverNotifications]
+  );
+
+  const loadServerNotifs = useCallback(async () => {
+    try {
+      const res = await authService.getMyNotifications();
+      setServerNotifications(res.notifications);
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
   useEffect(() => {
     const unsubAuth = auth.onAuthStateChanged((user) => {
       setFbUid(user?.emailVerified ? user.uid : '');
@@ -316,9 +331,17 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
   }, []);
 
   useEffect(() => {
+    void loadServerNotifs();
+    const onFocus = () => void loadServerNotifs();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadServerNotifs]);
+
+  useEffect(() => {
     if (!fbUid) {
-      setNotifications([]);
-      setUnreadCount(0);
+      setFirestoreNotifications([]);
       setPortalRequests([]);
       setLiveBundles([]);
       return;
@@ -327,8 +350,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     const unsubNotifs = portalNotificationsService.subscribeToNotifications(
       fbUid,
       (data) => {
-        setNotifications(data.notifications);
-        setUnreadCount(data.unreadCount);
+        setFirestoreNotifications(data.notifications);
       }
     );
     const unsubReqs = portalNotificationsService.subscribeToPortalRequests(
@@ -361,6 +383,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
       const [children, requests] = await Promise.all([
         authService.getParentChildren(),
         authService.getParentLinkRequests(),
+        loadServerNotifs(),
       ]);
       const typedChildren = (children || []) as LinkedChildSummary[];
       setLinkedChildren(typedChildren);
@@ -374,7 +397,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [loadServerNotifs]);
 
   useEffect(() => {
     void loadParentData();
@@ -728,13 +751,35 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
           unreadCount={unreadCount}
           accent="emerald"
           title="Teacher Updates & Notifications"
-          onMarkRead={(id) => portalNotificationsService.markNotificationRead(id)}
-          onMarkAllRead={() =>
-            portalNotificationsService.markAllNotificationsRead(
-              notifications.filter((n) => !n.isRead).map((n) => n.id)
-            )
-          }
+          onMarkRead={async (id) => {
+            const target = notifications.find((n) => n.id === id);
+            if (target?.source === 'SERVER') {
+              setServerNotifications((prev) =>
+                prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
+              );
+              await authService.markServerNotificationRead(id).catch(() => {});
+              return;
+            }
+            await portalNotificationsService.markNotificationRead(id).catch(() => {});
+          }}
+          onMarkAllRead={async () => {
+            const unreadFsIds = firestoreNotifications.filter((n) => !n.isRead).map((n) => n.id);
+            const hasUnreadServer = serverNotifications.some((n) => !n.isRead);
+            if (unreadFsIds.length > 0) {
+              await portalNotificationsService.markAllNotificationsRead(unreadFsIds).catch(() => {});
+            }
+            if (hasUnreadServer) {
+              setServerNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+              await authService.markAllServerNotificationsRead().catch(() => {});
+            }
+          }}
           onSelectNotification={(n) => {
+            if (n.relatedLinkRequestId) {
+              void loadParentData();
+              setActiveTab('OVERVIEW');
+              setShowNotifPanel(false);
+              return;
+            }
             if (n.relatedRequestId) {
               setActiveTab('MESSAGES');
               setShowNotifPanel(false);

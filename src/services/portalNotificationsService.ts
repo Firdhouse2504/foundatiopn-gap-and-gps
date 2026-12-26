@@ -69,8 +69,10 @@ export interface PortalNotificationRecord {
   title: string;
   body: string;
   relatedRequestId?: string;
+  relatedLinkRequestId?: string;
   relatedStudentUid?: string;
   relatedStudentName?: string;
+  source?: 'FIRESTORE' | 'SERVER';
   isRead: boolean;
   createdAt?: any;
   readAt?: any;
@@ -101,6 +103,26 @@ function toMillis(ts: any): number {
   if (typeof ts?.toMillis === 'function') return ts.toMillis();
   if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
   return 0;
+}
+
+export function mergePortalNotifications(
+  firestoreList: PortalNotificationRecord[],
+  serverList: PortalNotificationRecord[]
+): { notifications: PortalNotificationRecord[]; unreadCount: number } {
+  const byId = new Map<string, PortalNotificationRecord>();
+  for (const item of firestoreList) {
+    byId.set(item.id, { ...item, source: 'FIRESTORE' });
+  }
+  for (const item of serverList) {
+    if (!byId.has(item.id)) {
+      byId.set(item.id, { ...item, source: 'SERVER' });
+    }
+  }
+  const notifications = Array.from(byId.values()).sort(
+    (a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)
+  );
+  const unreadCount = notifications.reduce((acc, n) => acc + (n.isRead ? 0 : 1), 0);
+  return { notifications, unreadCount };
 }
 
 export function formatFirestoreTime(ts: any): string {

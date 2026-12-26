@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Student } from '../types';
 import { auth } from '../services/firebase';
+import { authService } from '../services/authService';
 import {
   PortalNotificationRecord,
   PortalRequestRecord,
   RequestCategory,
   formatFirestoreTime,
+  mergePortalNotifications,
   portalNotificationsService,
 } from '../services/portalNotificationsService';
 
@@ -29,8 +31,8 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
   const [fbUid, setFbUid] = useState<string>(() =>
     auth.currentUser?.emailVerified ? auth.currentUser.uid : ''
   );
-  const [notifications, setNotifications] = useState<PortalNotificationRecord[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [firestoreNotifications, setFirestoreNotifications] = useState<PortalNotificationRecord[]>([]);
+  const [serverNotifications, setServerNotifications] = useState<PortalNotificationRecord[]>([]);
   const [requests, setRequests] = useState<PortalRequestRecord[]>([]);
   const [showAskForm, setShowAskForm] = useState(false);
   const [showAllNotifs, setShowAllNotifs] = useState(false);
@@ -40,6 +42,11 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
   const [isSending, setIsSending] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const { notifications, unreadCount } = mergePortalNotifications(
+    firestoreNotifications,
+    serverNotifications
+  );
+
   useEffect(() => {
     const unsubAuth = auth.onAuthStateChanged((user) => {
       setFbUid(user?.emailVerified ? user.uid : '');
@@ -48,9 +55,27 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const loadServerNotifs = async () => {
+      try {
+        const res = await authService.getMyNotifications();
+        if (active) setServerNotifications(res.notifications);
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+    void loadServerNotifs();
+    const onFocus = () => void loadServerNotifs();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [student.id]);
+
+  useEffect(() => {
     if (!fbUid) {
-      setNotifications([]);
-      setUnreadCount(0);
+      setFirestoreNotifications([]);
       setRequests([]);
       return;
     }
@@ -58,8 +83,7 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
     const unsubNotifs = portalNotificationsService.subscribeToNotifications(
       fbUid,
       (data) => {
-        setNotifications(data.notifications);
-        setUnreadCount(data.unreadCount);
+        setFirestoreNotifications(data.notifications);
       }
     );
     const unsubReqs = portalNotificationsService.subscribeToPortalRequests(
@@ -75,13 +99,27 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
   }, [fbUid]);
 
   const handleMarkRead = async (id: string) => {
+    const target = notifications.find((n) => n.id === id);
+    if (target?.source === 'SERVER') {
+      setServerNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
+      );
+      await authService.markServerNotificationRead(id).catch(() => {});
+      return;
+    }
     await portalNotificationsService.markNotificationRead(id).catch(() => {});
   };
 
   const handleMarkAllRead = async () => {
-    const unreadIds = notifications.filter((n) => !n.isRead).map((n) => n.id);
-    if (unreadIds.length === 0) return;
-    await portalNotificationsService.markAllNotificationsRead(unreadIds).catch(() => {});
+    const unreadFsIds = firestoreNotifications.filter((n) => !n.isRead).map((n) => n.id);
+    const hasUnreadServer = serverNotifications.some((n) => !n.isRead);
+    if (unreadFsIds.length > 0) {
+      await portalNotificationsService.markAllNotificationsRead(unreadFsIds).catch(() => {});
+    }
+    if (hasUnreadServer) {
+      setServerNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      await authService.markAllServerNotificationsRead().catch(() => {});
+    }
   };
 
   const handleSendQuestion = async (e: React.FormEvent) => {
@@ -142,7 +180,7 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-base font-black text-slate-900">Messages from Teacher</h3>
+              <h3 className="text-base font-black text-slate-900">Messages &amp; Notifications</h3>
               {unreadCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black">
                   {unreadCount} new

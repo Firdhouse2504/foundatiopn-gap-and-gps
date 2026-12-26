@@ -6,6 +6,7 @@ import {
   authStore,
   AccountRole,
   SafeUser,
+  ParentLinkRequest,
   normalizeEmail,
   verifyPassword,
   safeEqualString,
@@ -33,6 +34,153 @@ import {
 } from './server/firestoreUserClient';
 import { cheersStore, PREDEFINED_CHEERS } from './server/cheersStore';
 import { invitationStore, InviteRole } from './server/invitationStore';
+import { notificationsStore } from './server/notificationsStore';
+
+function notifyPartiesForPendingLinkRequest(linkReq?: ParentLinkRequest | null) {
+  if (!linkReq || linkReq.status !== 'PENDING') return;
+  const parent = authStore.getUserById(linkReq.parentId);
+  const parentName = parent?.name || linkReq.parentName || 'Parent';
+  const parentEmail = parent?.email || linkReq.parentEmail || '';
+  const senderUid = parent?.firebaseUid || linkReq.parentId;
+
+  const student = linkReq.matchedStudentId
+    ? authStore.getUserById(linkReq.matchedStudentId)
+    : undefined;
+
+  if (student && student.role === 'STUDENT') {
+    const assignedTeacher = authStore.getTeacherForStudent(student.id);
+    const teacherLabel = assignedTeacher?.name || 'your Class Teacher';
+
+    // 1. Notify the matched Student
+    notificationsStore.createNotification({
+      recipientUserId: student.id,
+      recipientUid: student.firebaseUid,
+      recipientRole: 'STUDENT',
+      senderUid,
+      senderName: parentName,
+      senderRole: 'PARENT',
+      type: 'SYSTEM_LINK',
+      title: 'Parent Link Request',
+      body: `${parentName}${parentEmail ? ` (${parentEmail})` : ''} requested to connect with your account. Waiting for ${teacherLabel} to approve.`,
+      relatedLinkRequestId: linkReq.id,
+      relatedStudentUid: student.firebaseUid || student.id,
+      relatedStudentName: student.name,
+      dedupeKey: `link-req:${linkReq.id}:student:${student.id}`,
+    });
+
+    // 2. Notify ONLY that student's particular assigned Class Teacher (fallback to active admin teacher(s) only if unassigned)
+    if (assignedTeacher) {
+      notificationsStore.createNotification({
+        recipientUserId: assignedTeacher.id,
+        recipientUid: assignedTeacher.firebaseUid,
+        recipientRole: 'TEACHER',
+        senderUid,
+        senderName: parentName,
+        senderRole: 'PARENT',
+        type: 'SYSTEM_LINK',
+        title: `Parent–Child Link Request for ${student.name}`,
+        body: `${parentName}${parentEmail ? ` (${parentEmail})` : ''} requested to link with ${student.name}${student.grade ? ` (${student.grade}${student.section ? ` - ${student.section}` : ''})` : ''}. Review in Account Management.`,
+        relatedLinkRequestId: linkReq.id,
+        relatedStudentUid: student.firebaseUid || student.id,
+        relatedStudentName: student.name,
+        dedupeKey: `link-req:${linkReq.id}:teacher:${assignedTeacher.id}`,
+      });
+    } else {
+      const adminTeachers = authStore
+        .listTeachers()
+        .filter((t) => t.status === 'ACTIVE' && isAdminUser(t));
+      for (const adminTeacher of adminTeachers) {
+        notificationsStore.createNotification({
+          recipientUserId: adminTeacher.id,
+          recipientUid: adminTeacher.firebaseUid,
+          recipientRole: 'TEACHER',
+          senderUid,
+          senderName: parentName,
+          senderRole: 'PARENT',
+          type: 'SYSTEM_LINK',
+          title: `Unassigned Parent–Child Link Request: ${student.name}`,
+          body: `${parentName}${parentEmail ? ` (${parentEmail})` : ''} requested to link with ${student.name}. This student does not have an assigned Class Teacher yet — review in Account Management.`,
+          relatedLinkRequestId: linkReq.id,
+          relatedStudentUid: student.firebaseUid || student.id,
+          relatedStudentName: student.name,
+          dedupeKey: `link-req:${linkReq.id}:teacher:${adminTeacher.id}`,
+        });
+      }
+    }
+    return;
+  }
+
+  // Unmatched identifier: notify active admin teacher(s) so the request never vanishes silently
+  const adminTeachers = authStore
+    .listTeachers()
+    .filter((t) => t.status === 'ACTIVE' && isAdminUser(t));
+  for (const adminTeacher of adminTeachers) {
+    notificationsStore.createNotification({
+      recipientUserId: adminTeacher.id,
+      recipientUid: adminTeacher.firebaseUid,
+      recipientRole: 'TEACHER',
+      senderUid,
+      senderName: parentName,
+      senderRole: 'PARENT',
+      type: 'SYSTEM_LINK',
+      title: 'New Parent–Child Link Request',
+      body: `${parentName}${parentEmail ? ` (${parentEmail})` : ''} requested to link with student identifier "${linkReq.requestedStudentIdentifier}". Review in Account Management.`,
+      relatedLinkRequestId: linkReq.id,
+      dedupeKey: `link-req:${linkReq.id}:teacher:${adminTeacher.id}`,
+    });
+  }
+}
+
+function notifyPartiesForLinkDecision(
+  linkReq: ParentLinkRequest,
+  decision: 'APPROVED' | 'DECLINED',
+  teacher: SafeUser,
+  student?: SafeUser | null
+) {
+  const parent = authStore.getUserById(linkReq.parentId);
+  const teacherUid = teacher.firebaseUid || teacher.id;
+  const studentName = student?.name || linkReq.matchedStudentName || 'your child';
+
+  if (parent && parent.role === 'PARENT') {
+    notificationsStore.createNotification({
+      recipientUserId: parent.id,
+      recipientUid: parent.firebaseUid,
+      recipientRole: 'PARENT',
+      senderUid: teacherUid,
+      senderName: teacher.name,
+      senderRole: 'TEACHER',
+      type: 'SYSTEM_LINK',
+      title: decision === 'APPROVED' ? 'Child Link Approved' : 'Child Link Request Declined',
+      body:
+        decision === 'APPROVED'
+          ? `${teacher.name} approved your request to connect with ${studentName}. You can now view their learning updates on your dashboard.`
+          : `${teacher.name} declined the link request for "${linkReq.requestedStudentIdentifier}". Please double-check the email/ID or contact the Class Teacher.`,
+      relatedLinkRequestId: linkReq.id,
+      relatedStudentUid: student?.firebaseUid || student?.id,
+      relatedStudentName: student?.name || linkReq.matchedStudentName,
+      dedupeKey: `link-decision:${linkReq.id}:${decision}:parent:${parent.id}`,
+    });
+  }
+
+  if (decision === 'APPROVED' && student && student.role === 'STUDENT') {
+    const parentName = parent?.name || linkReq.parentName || 'Your parent';
+    notificationsStore.createNotification({
+      recipientUserId: student.id,
+      recipientUid: student.firebaseUid,
+      recipientRole: 'STUDENT',
+      senderUid: teacherUid,
+      senderName: teacher.name,
+      senderRole: 'TEACHER',
+      type: 'SYSTEM_LINK',
+      title: 'Parent Account Linked',
+      body: `${teacher.name} approved ${parentName} to connect with your learning account.`,
+      relatedLinkRequestId: linkReq.id,
+      relatedStudentUid: student.firebaseUid || student.id,
+      relatedStudentName: student.name,
+      dedupeKey: `link-decision:${linkReq.id}:APPROVED:student:${student.id}`,
+    });
+  }
+}
 
 interface TelemetryEvent {
   id: string;
@@ -630,15 +778,21 @@ export async function createApp(options: CreateAppOptions = {}) {
           matchedClassCode.teacherName
         );
       } else if (role === 'PARENT' && childIdentifier) {
-        authStore.tryLinkParentWithChildByIdentifier({
+        const tryRes = authStore.tryLinkParentWithChildByIdentifier({
           parentId: result.user.id,
           childIdentifier,
           expectedTeacherId: matchedClassCode.teacherId,
           teacherName: matchedClassCode.teacherName,
         });
+        if (tryRes.pending && tryRes.linkRequest) {
+          notifyPartiesForPendingLinkRequest(tryRes.linkRequest);
+        }
       }
     } else if (role === 'PARENT' && childIdentifier) {
-      authStore.createParentLinkRequest(result.user.id, childIdentifier);
+      const queued = authStore.createParentLinkRequest(result.user.id, childIdentifier);
+      if (queued.request) {
+        notifyPartiesForPendingLinkRequest(queued.request);
+      }
     }
 
     // Create initial StudentStateRecord for new students so backend tracks them cleanly
@@ -982,12 +1136,15 @@ export async function createApp(options: CreateAppOptions = {}) {
         authStore.assignTeacherToParent(confirmedGoogleUser.id, cc.teacherId, cc.section, cc.teacherName);
         authStore.updateUserStatus(confirmedGoogleUser.id, 'ACTIVE', cc.teacherName);
         if (googleChildIdentifier) {
-          authStore.tryLinkParentWithChildByIdentifier({
+          const tryRes = authStore.tryLinkParentWithChildByIdentifier({
             parentId: confirmedGoogleUser.id,
             childIdentifier: googleChildIdentifier,
             expectedTeacherId: cc.teacherId,
             teacherName: cc.teacherName,
           });
+          if (tryRes.pending && tryRes.linkRequest) {
+            notifyPartiesForPendingLinkRequest(tryRes.linkRequest);
+          }
         }
       }
     }
@@ -1023,7 +1180,10 @@ export async function createApp(options: CreateAppOptions = {}) {
         ? googleChildIdentifier
         : '';
     if (requestedStudentEmail) {
-      authStore.createParentLinkRequest(refreshedGoogleUser.id, requestedStudentEmail);
+      const queued = authStore.createParentLinkRequest(refreshedGoogleUser.id, requestedStudentEmail);
+      if (queued.request) {
+        notifyPartiesForPendingLinkRequest(queued.request);
+      }
     }
 
     // Create initial StudentStateRecord for brand-new Student accounts
@@ -1314,12 +1474,15 @@ export async function createApp(options: CreateAppOptions = {}) {
           matchedClassCode.teacherName
         );
       } else if (userRecord.role === 'PARENT' && childIdentifier) {
-        authStore.tryLinkParentWithChildByIdentifier({
+        const tryRes = authStore.tryLinkParentWithChildByIdentifier({
           parentId: userRecord.id,
           childIdentifier,
           expectedTeacherId: matchedClassCode.teacherId,
           teacherName: matchedClassCode.teacherName,
         });
+        if (tryRes.pending && tryRes.linkRequest) {
+          notifyPartiesForPendingLinkRequest(tryRes.linkRequest);
+        }
       }
     }
 
@@ -2229,6 +2392,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     const identifier = String(req.body?.studentEmail || req.body?.studentEmailOrId || '').trim();
     const result = authStore.createParentLinkRequest(req.authUser!.id, identifier);
     if (result.error) return res.status(400).json({ error: result.error });
+    if (result.request) {
+      notifyPartiesForPendingLinkRequest(result.request);
+    }
     // Always return a generic non-enumerating confirmation message
     return res.status(202).json({
       success: true,
@@ -2236,6 +2402,61 @@ export async function createApp(options: CreateAppOptions = {}) {
       message:
         'Your request to link this child account has been sent to the Class Teacher for verification and approval.',
     });
+  });
+
+  // ==========================================
+  // OWNER-SCOPED SERVER NOTIFICATIONS (link requests & decisions across all 3 roles)
+  // ==========================================
+  app.get('/api/notifications/me', requireAuth, (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    // Idempotently ensure any previously submitted PENDING link requests targeting this user are present
+    const pendingReqs = authStore.listAllLinkRequests().filter((r) => r.status === 'PENDING');
+    for (const lr of pendingReqs) {
+      const currentTeacherId = lr.matchedStudentId
+        ? authStore.getTeacherForStudent(lr.matchedStudentId)?.id || lr.matchedStudentTeacherId
+        : lr.matchedStudentTeacherId;
+      const targetsStudent = caller.role === 'STUDENT' && lr.matchedStudentId === caller.id;
+      const targetsAssignedTeacher =
+        caller.role === 'TEACHER' &&
+        (currentTeacherId === caller.id || (isAdminUser(caller) && !currentTeacherId));
+      if (targetsStudent || targetsAssignedTeacher) {
+        notifyPartiesForPendingLinkRequest(lr);
+      }
+    }
+
+    const { notifications, unreadCount } = notificationsStore.listForRecipient({
+      id: caller.id,
+      firebaseUid: caller.firebaseUid,
+      role: caller.role,
+    });
+    return res.json({ notifications, unreadCount });
+  });
+
+  app.post('/api/notifications/:id/read', requireAuth, (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const notificationId = String(req.params.id || '').trim();
+    if (!notificationId || notificationId.length > 140) {
+      return res.status(400).json({ error: 'Invalid notification ID.' });
+    }
+    const updated = notificationsStore.markAsRead(notificationId, {
+      id: caller.id,
+      firebaseUid: caller.firebaseUid,
+      role: caller.role,
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'Notification not found.' });
+    }
+    return res.json({ success: true, notification: updated });
+  });
+
+  app.post('/api/notifications/read-all', requireAuth, (req: AuthedRequest, res: Response) => {
+    const caller = req.authUser!;
+    const updatedCount = notificationsStore.markAllAsRead({
+      id: caller.id,
+      firebaseUid: caller.firebaseUid,
+      role: caller.role,
+    });
+    return res.json({ success: true, updatedCount });
   });
 
   // ==========================================
@@ -2268,6 +2489,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
       const result = authStore.approveLinkRequest(req.params.id, caller.email);
       if (result.error) return res.status(400).json({ error: result.error });
+      if (result.request) {
+        notifyPartiesForLinkDecision(result.request, 'APPROVED', caller, result.student);
+      }
       return res.json({
         success: true,
         request: result.request,
@@ -2291,6 +2515,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
       const result = authStore.declineLinkRequest(req.params.id, caller.email);
       if (result.error) return res.status(400).json({ error: result.error });
+      if (result.request) {
+        notifyPartiesForLinkDecision(result.request, 'DECLINED', caller);
+      }
       return res.json({ success: true, request: result.request });
     }
   );

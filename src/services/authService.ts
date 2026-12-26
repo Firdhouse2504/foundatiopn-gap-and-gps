@@ -516,6 +516,50 @@ class AuthService {
     return res.data;
   }
 
+  public async getMyNotifications(): Promise<{
+    notifications: Array<{
+      id: string;
+      notificationId: string;
+      recipientUid: string;
+      recipientRole: 'TEACHER' | 'PARENT' | 'STUDENT';
+      senderUid: string;
+      senderName: string;
+      senderRole: 'TEACHER' | 'PARENT' | 'STUDENT';
+      type: 'NEW_REQUEST' | 'REQUEST_REPLY' | 'REQUEST_RESOLVED' | 'TEACHER_UPDATE' | 'STUDENT_ALERT' | 'SYSTEM_LINK';
+      title: string;
+      body: string;
+      relatedRequestId?: string;
+      relatedLinkRequestId?: string;
+      relatedStudentUid?: string;
+      relatedStudentName?: string;
+      isRead: boolean;
+      createdAt: string;
+      readAt?: string;
+    }>;
+    unreadCount: number;
+  }> {
+    const res = await authFetch('/api/notifications/me');
+    if (!res.ok) {
+      return { notifications: [], unreadCount: 0 };
+    }
+    return {
+      notifications: Array.isArray(res.data?.notifications) ? res.data.notifications : [],
+      unreadCount: Number(res.data?.unreadCount) || 0,
+    };
+  }
+
+  public async markServerNotificationRead(notificationId: string): Promise<void> {
+    await authFetch(`/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+      method: 'POST',
+    });
+  }
+
+  public async markAllServerNotificationsRead(): Promise<void> {
+    await authFetch('/api/notifications/read-all', {
+      method: 'POST',
+    });
+  }
+
   public async getTeacherDashboard(): Promise<any> {
     const res = await authFetch('/api/teacher/dashboard');
     if (!res.ok) throw new Error(res.data?.error || 'Could not load classroom data.');

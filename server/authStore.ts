@@ -1433,7 +1433,7 @@ class AuthStore {
   public createParentLinkRequest(
     parentId: string,
     studentEmailOrId: string
-  ): { request?: ParentLinkRequest; error?: string } {
+  ): { request?: ParentLinkRequest; alreadyPending?: boolean; error?: string } {
     const parent = this.getUserById(parentId);
     if (!parent || parent.role !== 'PARENT') {
       return { error: 'Parent account not found.' };
@@ -1445,26 +1445,41 @@ class AuthStore {
     }
 
     const normalized = normalizeEmail(cleanIdentifier);
+    const normalizedUser = normalizeUsername(cleanIdentifier);
+
+    // Match internally so Teachers & the Student can be notified cleanly (NEVER returned to Parent before approval)
+    const directMatch = this.getUserByIdentifier(cleanIdentifier);
+    const matchedStudent =
+      directMatch?.role === 'STUDENT'
+        ? directMatch
+        : this.db.users.find(
+            (u) =>
+              u.role === 'STUDENT' &&
+              (u.id === cleanIdentifier ||
+                (Boolean(u.firebaseUid) && u.firebaseUid === cleanIdentifier) ||
+                u.email === normalized ||
+                (Boolean(u.username) && normalizeUsername(u.username!) === normalizedUser))
+          );
+
     const alreadyPending = this.db.linkRequests.find(
       (r) =>
         r.parentId === parentId &&
         r.status === 'PENDING' &&
         (normalizeEmail(r.requestedStudentIdentifier) === normalized ||
-          r.requestedStudentIdentifier === cleanIdentifier)
+          r.requestedStudentIdentifier === cleanIdentifier ||
+          (matchedStudent && r.matchedStudentId === matchedStudent.id))
     );
     if (alreadyPending) {
-      return { request: alreadyPending };
+      if (!alreadyPending.matchedStudentId && matchedStudent) {
+        alreadyPending.matchedStudentId = matchedStudent.id;
+        alreadyPending.matchedStudentName = matchedStudent.name;
+        alreadyPending.matchedStudentGrade = matchedStudent.grade;
+        alreadyPending.matchedStudentTeacherId = matchedStudent.assignedTeacherId;
+        alreadyPending.matchedStudentTeacherName = matchedStudent.assignedTeacherName;
+        this.persist();
+      }
+      return { request: alreadyPending, alreadyPending: true };
     }
-
-    // Match internally so Teachers can verify cleanly (NEVER returned to Parent before approval)
-    const matchedStudent =
-      this.getUserByIdentifier(cleanIdentifier)?.role === 'STUDENT'
-        ? this.getUserByIdentifier(cleanIdentifier)
-        : this.db.users.find(
-            (u) =>
-              u.role === 'STUDENT' &&
-              (u.id === cleanIdentifier || u.email === normalized)
-          );
 
     const req: ParentLinkRequest = {
       id: `link-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
@@ -1483,7 +1498,7 @@ class AuthStore {
 
     this.db.linkRequests.unshift(req);
     this.persist();
-    return { request: req };
+    return { request: req, alreadyPending: false };
   }
 
   // Parent-safe view: strips matched student details so parents cannot enumerate accounts
@@ -1586,6 +1601,8 @@ class AuthStore {
     linked: boolean;
     pending: boolean;
     student?: SafeUser;
+    linkRequest?: ParentLinkRequest;
+    alreadyPending?: boolean;
     error?: string;
     statusCode?: number;
   } {
@@ -1615,8 +1632,13 @@ class AuthStore {
     }
 
     // Child hasn't registered under this teacher yet — queue request so they auto-link upon joining with same code
-    this.createParentLinkRequest(params.parentId, clean);
-    return { linked: false, pending: true };
+    const queued = this.createParentLinkRequest(params.parentId, clean);
+    return {
+      linked: false,
+      pending: true,
+      linkRequest: queued.request,
+      alreadyPending: queued.alreadyPending,
+    };
   }
 
   public autoFulfillPendingParentRequestsForStudent(

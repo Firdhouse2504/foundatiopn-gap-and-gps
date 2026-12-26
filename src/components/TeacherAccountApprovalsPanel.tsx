@@ -28,10 +28,12 @@ interface LinkRequestRow {
 
 interface TeacherAccountApprovalsPanelProps {
   isAdmin?: boolean;
+  onLinkRequestsChanged?: () => void;
 }
 
 export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanelProps> = ({
   isAdmin: isAdminProp = false,
+  onLinkRequestsChanged,
 }) => {
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [isAdmin, setIsAdmin] = useState<boolean>(isAdminProp);
@@ -74,6 +76,7 @@ export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanel
       setIsAdmin(adminFlag);
       setPendingAccounts(pendingUsers);
       setLinkRequests(allLinkReqs as LinkRequestRow[]);
+      onLinkRequestsChanged?.();
 
       if (adminFlag) {
         const overview = await authService.getAdminAssignments().catch(() => null);
@@ -96,7 +99,7 @@ export const TeacherAccountApprovalsPanel: React.FC<TeacherAccountApprovalsPanel
     } finally {
       setIsLoading(false);
     }
-  }, [isAdminProp]);
+  }, [isAdminProp, onLinkRequestsChanged]);
 
   useEffect(() => {
     void loadAccounts();
